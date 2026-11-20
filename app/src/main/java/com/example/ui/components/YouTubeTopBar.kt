@@ -32,14 +32,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.filled.Favorite
 import com.example.ui.theme.LocalCustomTheme
 import com.example.ui.theme.YouTubeRed
 
 @Composable
 fun YouTubeTopBar(
     unreadNotificationsCount: Int,
+    favoritesCount: Int = 0,
     isGridView: Boolean,
     onNotificationClick: () -> Unit,
+    onFavoritesClick: () -> Unit = {},
     onToggleGridView: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -98,11 +101,41 @@ fun YouTubeTopBar(
                 )
             }
 
-            // ONLY Two Top Bar Buttons: Notifications Bell + View Type Toggle (Grid / List)
+            // Top Bar Buttons: Favorites Heart + Notifications Bell + View Type Toggle (Grid / List)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                IconButton(
+                    onClick = onFavoritesClick,
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .testTag("top_bar_favorites_button")
+                ) {
+                    BadgedBox(
+                        badge = {
+                            if (favoritesCount > 0) {
+                                Badge(
+                                    containerColor = YouTubeRed,
+                                    contentColor = Color.White
+                                ) {
+                                    Text(
+                                        text = if (favoritesCount > 99) "99+" else favoritesCount.toString(),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Favorite,
+                            contentDescription = "المفضلة",
+                            tint = if (favoritesCount > 0) YouTubeRed else customTheme.textPrimary
+                        )
+                    }
+                }
+
                 IconButton(
                     onClick = onNotificationClick,
                     modifier = Modifier

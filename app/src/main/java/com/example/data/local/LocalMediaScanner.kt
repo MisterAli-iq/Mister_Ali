@@ -363,6 +363,7 @@ object LocalMediaScanner {
                 compareBy<LocalFileEntity> { it.folderName.lowercase() }
                     .thenByDescending { maxOf(it.dateModified, it.addedAt) }
             )
+            LocalMediaSortOption.SIZE_DESC -> filtered.sortedByDescending { it.sizeBytes }
         }
     }
 

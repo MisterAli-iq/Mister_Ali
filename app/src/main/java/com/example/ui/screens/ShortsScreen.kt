@@ -43,6 +43,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.ChatBubble
@@ -52,9 +53,12 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -77,6 +81,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -142,6 +147,12 @@ fun ShortsScreen(
 
     var selectedFilter by remember { mutableStateOf(ReelFilter.ALL) }
     val savedReels = remember { mutableStateMapOf<String, Boolean>() }
+    var controlsHidden by remember { mutableStateOf(false) }
+    var autoScrollEnabled by remember { mutableStateOf(false) }
+    var onReelEndedCallback by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    val currentAutoScrollEnabled by rememberUpdatedState(autoScrollEnabled)
+    val currentOnReelEnded by rememberUpdatedState(onReelEndedCallback)
 
     val savedIdsSnapshot = savedReels.filterValues { it }.keys
     val filteredReels = remember(reels, selectedFilter, savedIdsSnapshot.toList()) {
@@ -154,6 +165,10 @@ fun ShortsScreen(
         }
     }
 
+    LaunchedEffect(autoScrollEnabled) {
+        reelExoPlayer.repeatMode = if (autoScrollEnabled) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
+    }
+
     var isResolvingReel by remember { mutableStateOf(false) }
     var isBufferingReel by remember { mutableStateOf(false) }
     var reelError by remember { mutableStateOf<String?>(null) }
@@ -163,6 +178,8 @@ fun ShortsScreen(
     var reelQuality by remember { mutableStateOf(preferredQuality) }
     var reelAttempt by remember { mutableIntStateOf(0) }
     var reelSniffAttemptedId by remember { mutableStateOf<String?>(null) }
+    var currentReelSourceUrl by remember { mutableStateOf("") }
+    var currentReelVideoId by remember { mutableStateOf("") }
     var retryCounter by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(preferredQuality) {
@@ -184,7 +201,12 @@ fun ShortsScreen(
                 } else {
                     reelExoPlayer.stop()
                     isBufferingReel = false
-                    reelError = "تعذر تشغيل الفيديو حالياً، اضغط إعادة المحاولة"
+                    if (!reelFallbackEmbedUrl.isNullOrBlank()) {
+                        useReelWebFallback = true
+                        reelError = null
+                    } else {
+                        reelError = "تعذر تشغيل الفيديو حالياً، اضغط إعادة المحاولة"
+                    }
                 }
             }
         }
@@ -196,6 +218,8 @@ fun ShortsScreen(
                 isBufferingReel = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) {
                     reelError = null
+                } else if (playbackState == Player.STATE_ENDED && currentAutoScrollEnabled) {
+                    currentOnReelEnded?.invoke()
                 }
             }
 
@@ -206,13 +230,22 @@ fun ShortsScreen(
                     reelAttempt++
                     reelQuality = stepped
                     retryCounter++
-                } else if (!reelFallbackEmbedUrl.isNullOrBlank() && reelSnifferTargetUrl == null && reelSniffAttemptedId != "tried") {
-                    reelSniffAttemptedId = "tried"
-                    reelSnifferTargetUrl = reelFallbackEmbedUrl
-                    isResolvingReel = true
-                    reelError = null
                 } else {
-                    reelError = "تعذر تشغيل الفيديو حالياً، اضغط إعادة المحاولة"
+                    val snifferCandidate = MediaStreamResolver.buildPageSnifferUrl(
+                        rawUrl = currentReelSourceUrl,
+                        videoIdHint = currentReelVideoId
+                    ) ?: reelFallbackEmbedUrl
+                    if (!snifferCandidate.isNullOrBlank() && reelSnifferTargetUrl == null && reelSniffAttemptedId != "tried") {
+                        reelSniffAttemptedId = "tried"
+                        reelSnifferTargetUrl = snifferCandidate
+                        isResolvingReel = true
+                        reelError = null
+                    } else if (!reelFallbackEmbedUrl.isNullOrBlank()) {
+                        useReelWebFallback = true
+                        reelError = null
+                    } else {
+                        reelError = "تعذر تشغيل الفيديو حالياً، اضغط إعادة المحاولة"
+                    }
                 }
             }
         }
@@ -295,8 +328,23 @@ fun ShortsScreen(
                 val bottomSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
                 val settledReel = filteredReels.getOrNull(pagerState.settledPage)
+                DisposableEffect(pagerState, filteredReels.size, autoScrollEnabled) {
+                    onReelEndedCallback = {
+                        if (autoScrollEnabled && filteredReels.size > 1) {
+                            val nextPage = (pagerState.currentPage + 1) % filteredReels.size
+                            coroutineScope.launch {
+                                pagerState.animateScrollToPage(nextPage)
+                            }
+                        }
+                    }
+                    onDispose {
+                        onReelEndedCallback = null
+                    }
+                }
                 LaunchedEffect(settledReel?.id, retryCounter) {
                     if (settledReel == null) return@LaunchedEffect
+                    currentReelSourceUrl = settledReel.sourceUrl
+                    currentReelVideoId = settledReel.youtubeVideoId
                     reelExoPlayer.stop()
                     reelExoPlayer.clearMediaItems()
                     isResolvingReel = true
@@ -307,7 +355,10 @@ fun ShortsScreen(
                         reelAttempt = 0
                         reelSniffAttemptedId = null
                     }
-                    reelFallbackEmbedUrl = if (settledReel.youtubeVideoId.isNotBlank()) {
+                    reelFallbackEmbedUrl = MediaStreamResolver.buildPageSnifferUrl(
+                        rawUrl = settledReel.sourceUrl,
+                        videoIdHint = settledReel.youtubeVideoId
+                    ) ?: if (settledReel.youtubeVideoId.isNotBlank()) {
                         MediaStreamResolver.buildSilentYouTubeEmbedUrl(settledReel.youtubeVideoId)
                     } else {
                         settledReel.sourceUrl.takeIf { it.startsWith("http", ignoreCase = true) }
@@ -359,6 +410,9 @@ fun ShortsScreen(
                         MediaStreamResolver.isDirectMediaUri(candidate) && !audioOnly
                     }
 
+                    val snifferCandidate = result.snifferUrl
+                        ?: MediaStreamResolver.buildPageSnifferUrl(settledReel.sourceUrl, settledReel.youtubeVideoId)
+                        ?: fallback
                     if (!directReelUrl.isNullOrBlank()) {
                         isResolvingReel = false
                         val mediaItemBuilder = MediaItem.Builder().setUri(directReelUrl)
@@ -385,10 +439,14 @@ fun ShortsScreen(
                         }
                         reelExoPlayer.prepare()
                         reelExoPlayer.playWhenReady = true
-                    } else if (!fallback.isNullOrBlank() && reelSniffAttemptedId != settledReel.id) {
+                    } else if (!snifferCandidate.isNullOrBlank() && reelSniffAttemptedId != settledReel.id) {
                         reelSniffAttemptedId = settledReel.id
-                        reelSnifferTargetUrl = fallback
+                        reelSnifferTargetUrl = snifferCandidate
                         isResolvingReel = true
+                    } else if (!fallback.isNullOrBlank()) {
+                        isResolvingReel = false
+                        useReelWebFallback = true
+                        reelError = null
                     } else {
                         isResolvingReel = false
                         reelError = "تعذر تشغيل الفيديو حالياً، اضغط إعادة المحاولة"
@@ -467,6 +525,9 @@ fun ShortsScreen(
                                         reelExoPlayer.setMediaSource(DefaultMediaSourceFactory(dsFactory).createMediaSource(itemBuilder.build()))
                                         reelExoPlayer.prepare()
                                         reelExoPlayer.playWhenReady = true
+                                    } else if (!reelFallbackEmbedUrl.isNullOrBlank()) {
+                                        useReelWebFallback = true
+                                        reelError = null
                                     } else {
                                         reelError = "تعذر تشغيل الفيديو حالياً، اضغط إعادة المحاولة"
                                     }
@@ -475,7 +536,12 @@ fun ShortsScreen(
                                     reelSnifferTargetUrl = null
                                     isResolvingReel = false
                                     isBufferingReel = false
-                                    reelError = "تعذر تشغيل الفيديو حالياً، اضغط إعادة المحاولة"
+                                    if (!reelFallbackEmbedUrl.isNullOrBlank()) {
+                                        useReelWebFallback = true
+                                        reelError = null
+                                    } else {
+                                        reelError = "تعذر تشغيل الفيديو حالياً، اضغط إعادة المحاولة"
+                                    }
                                 },
                                 modifier = Modifier.fillMaxSize()
                             )
@@ -494,13 +560,20 @@ fun ShortsScreen(
                                         modifier = Modifier.fillMaxSize(),
                                         alpha = 0.55f
                                     )
-                                } else {
-                                    Image(
-                                        painter = painterResource(id = R.drawable.rahma_hero_banner),
-                                        contentDescription = null,
+                                } else if (reel.youtubeVideoId.isNotBlank()) {
+                                    AsyncImage(
+                                        model = "https://i.ytimg.com/vi/${reel.youtubeVideoId}/hqdefault.jpg",
+                                        contentDescription = reel.title,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize(),
-                                        alpha = 0.5f
+                                        alpha = 0.55f
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.PlayArrow,
+                                        contentDescription = null,
+                                        tint = YouTubeGold,
+                                        modifier = Modifier.size(56.dp)
                                     )
                                 }
                             }
@@ -535,265 +608,263 @@ fun ShortsScreen(
                             )
                         }
 
-                        // Right Side Action Bar (Persistent Like, Comments, Share, Save, Disc)
-                        Column(
+                        // Clean Bottom-Only Overlay (Center of the video remains completely unobstructed)
+                        AnimatedVisibility(
+                            visible = !controlsHidden,
+                            enter = fadeIn(),
+                            exit = fadeOut(),
                             modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(end = 12.dp, bottom = 90.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
                         ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 10.dp, end = 10.dp, bottom = 6.dp)
+                            ) {
+                                // Creator row + Spinning Disc
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Image(
+                                            painter = painterResource(id = R.drawable.rahma_avatar),
+                                            contentDescription = "رحمة رياض",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .clip(CircleShape)
+                                                .border(1.5.dp, YouTubeRed, CircleShape)
+                                        )
+                                        Spacer(modifier = Modifier.width(7.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Text(
+                                                    text = "رحمة رياض • ${reel.platformLabel}",
+                                                    color = Color.White,
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Icon(
+                                                    imageVector = Icons.Default.Verified,
+                                                    contentDescription = null,
+                                                    tint = Color(0xFF64B5F6),
+                                                    modifier = Modifier.size(12.dp)
+                                                )
+                                            }
+                                            if (reel.dateText.isNotBlank()) {
+                                                Text(
+                                                    text = reel.dateText,
+                                                    color = YouTubeGold,
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.width(6.dp))
+
+                                    if (reel.sourceUrl.startsWith("http", ignoreCase = true)) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(Color(0x88000000))
+                                                .clickable { onOpenExternalUrl(reel.sourceUrl) }
+                                                .padding(horizontal = 7.dp, vertical = 4.dp)
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Link,
+                                                    contentDescription = "فتح الرابط في Chrome",
+                                                    tint = YouTubeGold,
+                                                    modifier = Modifier.size(12.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(3.dp))
+                                                Text(
+                                                    text = "المصدر",
+                                                    color = Color(0xFF64B5F6),
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Spacer(modifier = Modifier.width(3.dp))
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                                    contentDescription = "Chrome",
+                                                    tint = Color(0xFF64B5F6),
+                                                    modifier = Modifier.size(10.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.width(6.dp))
+
+                                    Box(
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFF222222))
+                                            .border(1.2.dp, YouTubeGold, CircleShape)
+                                            .rotate(discRotation),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Image(
+                                            painter = painterResource(id = R.drawable.rahma_avatar),
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(20.dp)
+                                                .clip(CircleShape)
+                                        )
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(4.dp))
+
+                                Text(
+                                    text = reel.title,
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+
+                                Spacer(modifier = Modifier.height(6.dp))
+
+                                // Compact Horizontal Action Bar at Bottom
                                 val heartScale by animateFloatAsState(
-                                    targetValue = if (isLiked) 1.25f else 1.0f,
+                                    targetValue = if (isLiked) 1.2f else 1.0f,
                                     animationSpec = tween(150),
                                     label = "like_scale"
                                 )
-                                Box(
+                                Row(
                                     modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0x66000000))
-                                        .clickable {
-                                            val willLike = !isLiked
-                                            onToggleLike(reel.id)
-                                            if (willLike) {
-                                                showHeartPopup = true
-                                                coroutineScope.launch {
-                                                    delay(700)
-                                                    showHeartPopup = false
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(22.dp))
+                                        .background(Color(0x99121212))
+                                        .border(0.7.dp, Color(0x33FFFFFF), RoundedCornerShape(22.dp))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceEvenly
+                                ) {
+                                    // Like
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .clickable {
+                                                val willLike = !isLiked
+                                                onToggleLike(reel.id)
+                                                if (willLike) {
+                                                    showHeartPopup = true
+                                                    coroutineScope.launch {
+                                                        delay(700)
+                                                        showHeartPopup = false
+                                                    }
                                                 }
                                             }
-                                        }
-                                        .scale(heartScale)
-                                        .testTag("reel_like_button_${reel.id}"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                                        contentDescription = "إعجاب",
-                                        tint = if (isLiked) YouTubeRed else Color.White,
-                                        modifier = Modifier.size(26.dp)
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = currentLikesCount.toString(),
-                                    color = Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0x66000000))
-                                        .clickable { activeCommentReel = reel }
-                                        .testTag("reel_comments_button_${reel.id}"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.ChatBubble,
-                                        contentDescription = "التعليقات",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "تعليق",
-                                    color = Color.White,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0x66000000))
-                                        .clickable {
-                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                                type = "text/plain"
-                                                putExtra(
-                                                    Intent.EXTRA_TEXT,
-                                                    "شاهد مقطع '${reel.title}' في مشغل ✪Mister Ali:\n${reel.sourceUrl}"
-                                                )
-                                            }
-                                            context.startActivity(Intent.createChooser(shareIntent, "مشاركة المقطع"))
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Share,
-                                        contentDescription = "مشاركة",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "مشاركة",
-                                    color = Color.White,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0x66000000))
-                                    .clickable { savedReels[reel.id] = !isSaved },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = if (isSaved) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                                    contentDescription = "حفظ",
-                                    tint = if (isSaved) YouTubeGold else Color.White,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .size(46.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFF222222))
-                                    .border(2.dp, YouTubeGold, CircleShape)
-                                    .rotate(discRotation),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.rahma_avatar),
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(30.dp)
-                                        .clip(CircleShape)
-                                )
-                            }
-                        }
-
-                        // Bottom Info with Publisher Photo + Name + Clickable Link Badge
-                        Column(
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .fillMaxWidth(0.78f)
-                                .padding(start = 14.dp, bottom = 90.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(bottom = 8.dp)
-                            ) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.rahma_avatar),
-                                    contentDescription = "رحمة رياض",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(CircleShape)
-                                        .border(1.5.dp, YouTubeRed, CircleShape)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Column {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = "رحمة رياض • ${reel.platformLabel}",
-                                            color = Color.White,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Bold
+                                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                                            .scale(heartScale)
+                                            .testTag("reel_like_button_${reel.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                            contentDescription = "إعجاب",
+                                            tint = if (isLiked) YouTubeRed else Color.White,
+                                            modifier = Modifier.size(20.dp)
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Icon(
-                                            imageVector = Icons.Default.Verified,
-                                            contentDescription = null,
-                                            tint = Color(0xFF64B5F6),
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    }
-                                    if (reel.dateText.isNotBlank()) {
                                         Text(
-                                            text = reel.dateText,
-                                            color = YouTubeGold,
+                                            text = currentLikesCount.toString(),
+                                            color = Color.White,
                                             fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold
+                                            fontWeight = FontWeight.Bold
                                         )
                                     }
-                                }
-                            }
 
-                            Text(
-                                text = reel.title,
-                                color = Color.White,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                                    // Comments
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .clickable { activeCommentReel = reel }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                                            .testTag("reel_comments_button_${reel.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.ChatBubble,
+                                            contentDescription = "التعليقات",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "تعليق",
+                                            color = Color.White,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
 
-                            Spacer(modifier = Modifier.height(6.dp))
+                                    // Share
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .clickable {
+                                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                    type = "text/plain"
+                                                    putExtra(
+                                                        Intent.EXTRA_TEXT,
+                                                        "شاهد مقطع '${reel.title}' في مشغل ✪Mister Ali:\n${reel.sourceUrl}"
+                                                    )
+                                                }
+                                                context.startActivity(Intent.createChooser(shareIntent, "مشاركة المقطع"))
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Share,
+                                            contentDescription = "مشاركة",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "مشاركة",
+                                            color = Color.White,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
 
-                            if (reel.sourceUrl.startsWith("http", ignoreCase = true)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(Color(0x88000000))
-                                        .clickable { onOpenExternalUrl(reel.sourceUrl) }
-                                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Link,
-                                        contentDescription = "فتح الرابط في Chrome",
-                                        tint = YouTubeGold,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = reel.sourceUrl,
-                                        color = Color(0xFF64B5F6),
-                                        fontSize = 10.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                        contentDescription = "Chrome",
-                                        tint = Color(0xFF64B5F6),
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                }
-                            } else {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(Color(0x66000000))
-                                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.MusicNote,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "جودة: ${reelQuality.titleArabic}",
-                                        color = Color.White,
-                                        fontSize = 11.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    // Save
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .clickable { savedReels[reel.id] = !isSaved }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isSaved) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                            contentDescription = "حفظ",
+                                            tint = if (isSaved) YouTubeGold else Color.White,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -952,88 +1023,181 @@ fun ShortsScreen(
             }
         }
 
-        // Persistent Top Quality & Filter Bar (Admin link import moved strictly to Settings)
-        Column(
+        // Persistent Top Quality, Auto-Scroll, Hide-Controls & Filter Bar
+        AnimatedVisibility(
+            visible = !controlsHidden,
+            enter = fadeIn(),
+            exit = fadeOut(),
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(Color(0xBB000000), Color(0x66000000), Color.Transparent)
-                    )
-                )
-                .statusBarsPadding()
-                .padding(top = 8.dp, bottom = 6.dp)
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Color(0x88000000))
-                        .border(0.8.dp, YouTubeGold.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = "ريلز رحمة رياض • ${reelQuality.maxHeightPx}p",
-                        color = YouTubeGold,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color(0xBB000000), Color(0x66000000), Color.Transparent)
+                        )
                     )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(Color(0x88000000))
-                        .border(1.dp, YouTubeGold.copy(alpha = 0.7f), RoundedCornerShape(20.dp))
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = "✪Mister Ali",
-                        color = YouTubeGold,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("shorts_filter_bar")
+                    .statusBarsPadding()
+                    .padding(top = 8.dp, bottom = 6.dp)
             ) {
-                items(ReelFilter.entries) { filter ->
-                    val isSelected = selectedFilter == filter
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(16.dp))
-                            .background(if (isSelected) YouTubeRed else Color(0x88141414))
-                            .border(
-                                width = 0.8.dp,
-                                color = if (isSelected) YouTubeGold.copy(alpha = 0.8f) else Color(0x55FFFFFF),
-                                shape = RoundedCornerShape(16.dp)
-                            )
-                            .clickable { selectedFilter = filter }
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                            .testTag("reel_filter_${filter.name.lowercase()}")
+                            .background(Color(0x88000000))
+                            .border(0.8.dp, YouTubeGold.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
                         Text(
-                            text = filter.displayName,
-                            color = if (isSelected) Color.White else Color(0xFFE0E0E0),
-                            fontSize = 11.sp,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                            text = "ريلز • ${reelQuality.maxHeightPx}p",
+                            color = YouTubeGold,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold
                         )
                     }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        // Auto-Scroll Toggle
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(if (autoScrollEnabled) YouTubeRed else Color(0x88000000))
+                                .border(
+                                    0.8.dp,
+                                    if (autoScrollEnabled) YouTubeGold else Color(0x55FFFFFF),
+                                    RoundedCornerShape(16.dp)
+                                )
+                                .clickable { autoScrollEnabled = !autoScrollEnabled }
+                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                                .testTag("shorts_auto_scroll_toggle")
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.Autorenew,
+                                    contentDescription = "تمرير تلقائي",
+                                    tint = if (autoScrollEnabled) Color.White else YouTubeGold,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = if (autoScrollEnabled) "تلقائي ✓" else "تمرير تلقائي",
+                                    color = Color.White,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        // Hide Controls Toggle
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color(0x88000000))
+                                .border(0.8.dp, Color(0x55FFFFFF), RoundedCornerShape(16.dp))
+                                .clickable { controlsHidden = true }
+                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                                .testTag("shorts_hide_controls_button")
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.VisibilityOff,
+                                    contentDescription = "إخفاء الأزرار",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "إخفاء",
+                                    color = Color.White,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("shorts_filter_bar")
+                ) {
+                    items(ReelFilter.entries) { filter ->
+                        val isSelected = selectedFilter == filter
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(if (isSelected) YouTubeRed else Color(0x88141414))
+                                .border(
+                                    width = 0.8.dp,
+                                    color = if (isSelected) YouTubeGold.copy(alpha = 0.8f) else Color(0x55FFFFFF),
+                                    shape = RoundedCornerShape(16.dp)
+                                )
+                                .clickable { selectedFilter = filter }
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .testTag("reel_filter_${filter.name.lowercase()}")
+                        ) {
+                            Text(
+                                text = filter.displayName,
+                                color = if (isSelected) Color.White else Color(0xFFE0E0E0),
+                                fontSize = 11.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Minimal Restore Button when Controls Are Hidden
+        AnimatedVisibility(
+            visible = controlsHidden,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .padding(top = 10.dp, end = 12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color(0x99000000))
+                    .border(0.8.dp, YouTubeGold.copy(alpha = 0.7f), RoundedCornerShape(20.dp))
+                    .clickable { controlsHidden = false }
+                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                    .testTag("shorts_show_controls_button")
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.Visibility,
+                        contentDescription = "إظهار الأزرار",
+                        tint = YouTubeGold,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = "إظهار الأزرار",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }

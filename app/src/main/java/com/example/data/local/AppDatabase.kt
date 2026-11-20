@@ -22,7 +22,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ReelLikeEntity::class,
         FeaturedPreferenceEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -63,6 +63,14 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE cached_channel_media ADD COLUMN channelAvatarUrl TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE cached_channel_media ADD COLUMN durationText TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE cached_channel_media ADD COLUMN likesCount TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -70,7 +78,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "rahma_riad_db"
                 )
-                    .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+                    .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
                     .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance

@@ -43,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.local.RealMediaThumbnail
 import com.example.R
 import com.example.model.Song
 import com.example.ui.components.ShareHelper
@@ -172,12 +173,12 @@ fun FavoritesScreen(
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(Color(0xFF222222))
                             ) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.rahma_hero_banner),
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
-                                    alpha = 0.7f
+                                RealMediaThumbnail(
+                                    uriString = song.thumbnailUrl ?: song.externalUrl,
+                                    youtubeVideoId = song.youtubeVideoId,
+                                    mediaType = song.mediaType,
+                                    contentDescription = song.arabicTitle,
+                                    modifier = Modifier.fillMaxSize()
                                 )
                                 Icon(
                                     imageVector = Icons.Default.PlayArrow,

@@ -103,6 +103,9 @@ data class CachedChannelMediaEntity(
     val channelName: String = "Rahma Riad | رحمة رياض",
     val channelHandle: String = "@RahmaRiad",
     val isOfficialChannel: Boolean = true,
+    val channelAvatarUrl: String = "",
+    val durationText: String = "",
+    val likesCount: String = "",
     val fetchedAt: Long = System.currentTimeMillis()
 )
 

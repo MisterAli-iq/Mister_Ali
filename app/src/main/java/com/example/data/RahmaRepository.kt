@@ -20,9 +20,11 @@ import com.example.data.local.RecentPlayedEntity
 import com.example.data.local.ReelCommentEntity
 import com.example.data.local.ReelLikeEntity
 import com.example.data.remote.ChannelFetchPage
+import com.example.data.remote.LinkValidator
 import com.example.data.remote.MediaStreamResolver
 import com.example.data.remote.OfficialChannelFeedService
 import com.example.model.AppNotification
+import com.example.model.AppSettings
 import com.example.model.DownloadStorageLocation
 import com.example.model.DownloadType
 import com.example.model.DownloadedMedia
@@ -56,26 +58,50 @@ class RahmaRepository(
         .followRedirects(true)
         .build()
 
-    // Real Official Channel Media (Cached + Unlimited Pagination)
+    // Real Official Channel & Multi-Platform Media (Cached + Pagination)
     fun getCachedChannelMedia(): Flow<List<Song>> {
         return dao.getAllCachedChannelMedia().map { list ->
             list.map { entity ->
                 val cat = SongCategory.fromStoredName(entity.categoryName)
-                val isOfficialIg = entity.channelHandle.equals(RahmaCatalog.OFFICIAL_INSTAGRAM_HANDLE, ignoreCase = true) ||
-                    entity.sourceUrl.contains("instagram.com/rahmariadh", ignoreCase = true) ||
-                    entity.id.startsWith("ig_")
-                val isOfficial = entity.isOfficialChannel || isOfficialIg ||
-                    RahmaCatalog.isOfficialRahmaChannelName(entity.channelName, entity.channelHandle)
+                val lowerUrl = entity.sourceUrl.lowercase()
+                val isYouTube = entity.videoId.isNotBlank() ||
+                    lowerUrl.contains("youtube.com") ||
+                    lowerUrl.contains("youtu.be")
+                val isOfficialIg = lowerUrl.contains("instagram.com/rahmariadh") ||
+                    entity.id.startsWith("ig_") ||
+                    (lowerUrl.isBlank() && entity.channelHandle.equals(RahmaCatalog.OFFICIAL_INSTAGRAM_HANDLE, ignoreCase = true))
+                val isOfficialYt = isYouTube && (
+                    entity.isOfficialChannel ||
+                        RahmaCatalog.isOfficialRahmaChannelName(entity.channelName, entity.channelHandle)
+                    )
                 val realChannel = when {
                     isOfficialIg -> RahmaCatalog.OFFICIAL_INSTAGRAM_AR_NAME
-                    isOfficial -> RahmaCatalog.OFFICIAL_CHANNEL_AR_NAME
+                    isOfficialYt -> RahmaCatalog.OFFICIAL_CHANNEL_AR_NAME
                     entity.channelName.isNotBlank() -> entity.channelName
-                    else -> "يوتيوب"
+                    entity.sourceUrl.isNotBlank() -> LinkValidator.detectSource(entity.sourceUrl).sourceLabelArabic
+                    else -> "موقع خارجي"
                 }
                 val realHandle = when {
                     isOfficialIg -> RahmaCatalog.OFFICIAL_INSTAGRAM_HANDLE
-                    isOfficial -> RahmaCatalog.OFFICIAL_CHANNEL_HANDLE
+                    isOfficialYt -> RahmaCatalog.OFFICIAL_CHANNEL_HANDLE
                     else -> entity.channelHandle
+                }
+                val resolvedSourceLabel = if (entity.sourceUrl.isNotBlank()) {
+                    LinkValidator.detectSource(entity.sourceUrl).sourceLabelArabic
+                } else ""
+                val cleanViews = entity.viewsCount.takeUnless {
+                    RahmaCatalog.isGenericPlaceholderStat(it, realChannel, resolvedSourceLabel)
+                }.orEmpty()
+                val cleanDate = entity.publishedAt.takeUnless {
+                    RahmaCatalog.isGenericPlaceholderStat(it, realChannel, resolvedSourceLabel)
+                }.orEmpty()
+                val cleanThumb = entity.thumbnailUrl.takeIf {
+                    it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+                } ?: if (isYouTube && entity.videoId.isNotBlank()) {
+                    "https://i.ytimg.com/vi/${entity.videoId}/hqdefault.jpg"
+                } else null
+                val cleanAvatar = entity.channelAvatarUrl.takeIf {
+                    it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
                 }
                 Song(
                     id = entity.id,
@@ -83,23 +109,25 @@ class RahmaRepository(
                     arabicTitle = entity.title,
                     category = cat,
                     durationSeconds = 0,
-                    durationFormatted = if (entity.isShort) "ريلز" else "فيديو",
-                    viewsCount = entity.viewsCount,
-                    releaseYear = entity.publishedAt.take(4),
+                    durationFormatted = entity.durationText.ifBlank { if (entity.isShort) "ريلز" else "فيديو" },
+                    viewsCount = cleanViews,
+                    likesCount = entity.likesCount,
+                    releaseYear = cleanDate.take(4),
                     description = entity.description,
                     lyrics = entity.description,
                     composer = entity.channelName.ifBlank { "رحمة رياض" },
                     lyricist = when {
                         isOfficialIg -> "الحساب الرسمي @rahmariadh"
-                        isOfficial -> "القناة الرسمية @RahmaRiad"
+                        isOfficialYt -> "القناة الرسمية @RahmaRiad"
                         else -> realChannel
                     },
                     isNewRelease = false,
                     isVideoAvailable = true,
-                    youtubeVideoId = entity.videoId,
-                    thumbnailUrl = entity.thumbnailUrl,
+                    youtubeVideoId = if (isYouTube) entity.videoId else "",
+                    thumbnailUrl = cleanThumb,
+                    channelAvatarUrl = cleanAvatar,
                     sourcePlatform = realChannel,
-                    publishDate = entity.publishedAt,
+                    publishDate = cleanDate,
                     externalUrl = entity.sourceUrl,
                     isShort = entity.isShort,
                     isUserImported = false,
@@ -109,12 +137,15 @@ class RahmaRepository(
         }
     }
 
-    suspend fun syncOfficialChannelFeed(): List<CachedChannelMediaEntity> {
-        return syncOfficialChannelPage(continuationToken = null).items
+    suspend fun syncOfficialChannelFeed(settings: AppSettings = AppSettings()): List<CachedChannelMediaEntity> {
+        return syncOfficialChannelPage(continuationToken = null, settings = settings).items
     }
 
-    suspend fun syncOfficialChannelPage(continuationToken: String?): ChannelFetchPage {
-        val page = OfficialChannelFeedService.fetchOfficialChannelMediaPage(continuationToken)
+    suspend fun syncOfficialChannelPage(
+        continuationToken: String?,
+        settings: AppSettings = AppSettings()
+    ): ChannelFetchPage {
+        val page = OfficialChannelFeedService.fetchOfficialChannelMediaPage(continuationToken, settings)
         if (page.items.isNotEmpty()) {
             withContext(Dispatchers.IO) {
                 dao.insertCachedChannelMedia(page.items)
@@ -126,7 +157,7 @@ class RahmaRepository(
                             id = "notif_${latest.id}",
                             songId = latest.id,
                             title = "جديد $senderChannel: ${latest.title}",
-                            message = "تم جلب أحدث إصدار من قناة $senderChannel (${latest.publishedAt})",
+                            message = "تم جلب أحدث إصدار من $senderChannel (${latest.publishedAt})",
                             timestamp = latest.publishedAt,
                             isRead = false,
                             isNewRelease = true,
@@ -140,8 +171,11 @@ class RahmaRepository(
         return page
     }
 
-    suspend fun smartSearchOnline(query: String): List<Song> {
-        return OfficialChannelFeedService.smartSearchRahmaRiad(query)
+    suspend fun smartSearchOnline(
+        query: String,
+        settings: AppSettings = AppSettings()
+    ): List<Song> {
+        return OfficialChannelFeedService.smartSearchRahmaRiad(query, settings)
     }
 
     // Real User-Imported Media & Reels
@@ -156,9 +190,9 @@ class RahmaRepository(
                     arabicTitle = entity.title,
                     category = if (entity.isShort) SongCategory.REELS else resolvedCat,
                     durationSeconds = 0,
-                    durationFormatted = if (entity.isShort) "ريلز" else "مباشر",
-                    viewsCount = entity.platform,
-                    releaseYear = "مستورد",
+                    durationFormatted = if (entity.isShort) "ريلز" else "فيديو",
+                    viewsCount = "",
+                    releaseYear = "",
                     description = entity.description.ifBlank { "فيديو مستورد: ${entity.sourceUrl}" },
                     lyrics = entity.description.ifBlank { "المصدر: ${entity.sourceUrl}" },
                     composer = resolvedChannel,
@@ -166,7 +200,7 @@ class RahmaRepository(
                     isNewRelease = true,
                     isVideoAvailable = entity.mediaType != "AUDIO" && entity.mediaType != "IMAGE",
                     youtubeVideoId = entity.videoId,
-                    thumbnailUrl = entity.thumbnailUrl,
+                    thumbnailUrl = entity.thumbnailUrl?.takeIf { it.startsWith("http", ignoreCase = true) },
                     sourcePlatform = resolvedChannel,
                     externalUrl = entity.sourceUrl,
                     isShort = entity.isShort,
@@ -595,6 +629,10 @@ class RahmaRepository(
         dao.recordPlayedSong(
             RecentPlayedEntity(songId = songId, playedAt = System.currentTimeMillis())
         )
+    }
+
+    suspend fun deleteRecentHistoryItem(songId: String) = withContext(Dispatchers.IO) {
+        dao.deleteRecentPlayed(songId)
     }
 
     suspend fun clearRecentHistory() = withContext(Dispatchers.IO) {

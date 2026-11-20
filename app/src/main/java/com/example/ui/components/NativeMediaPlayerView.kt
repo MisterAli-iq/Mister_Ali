@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
@@ -49,6 +50,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -77,27 +79,69 @@ import com.example.ui.theme.YouTubeGold
 import com.example.ui.theme.YouTubeRed
 import kotlinx.coroutines.delay
 import org.json.JSONArray
+import java.io.ByteArrayInputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
 private const val PLAYER_TAG = "NativeMediaPlayerView"
 private const val SNIFFER_TIMEOUT_MS = 6_000L
 
+private fun emptySnifferResponse(): WebResourceResponse =
+    WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+
+internal fun shouldBlockSnifferSubresource(url: String): Boolean {
+    val lower = url.trim().lowercase()
+    if (lower.isBlank() || MediaStreamResolver.isDirectMediaUri(lower)) return false
+    if (lower.contains("doubleclick.net") ||
+        lower.contains("googlesyndication.com") ||
+        lower.contains("google-analytics.com") ||
+        lower.contains("googletagmanager.com") ||
+        lower.contains("googleadservices.com") ||
+        lower.contains("play.google.com/log") ||
+        lower.contains("/youtubei/v1/log_event") ||
+        lower.contains("youtube.com/ptracking") ||
+        lower.contains("youtube.com/api/stats/")
+    ) {
+        return true
+    }
+    val path = lower.substringBefore("?").substringBefore("#")
+    return path.endsWith(".png") ||
+        path.endsWith(".jpg") ||
+        path.endsWith(".jpeg") ||
+        path.endsWith(".webp") ||
+        path.endsWith(".gif") ||
+        path.endsWith(".svg") ||
+        path.endsWith(".ico") ||
+        path.endsWith(".woff") ||
+        path.endsWith(".woff2") ||
+        path.endsWith(".ttf") ||
+        path.endsWith(".otf") ||
+        path.endsWith(".eot") ||
+        path.endsWith(".css")
+}
+
 internal fun safelyDestroyWebView(
     webView: WebView?,
-    destroyedFlag: AtomicBoolean? = null
+    destroyedFlag: AtomicBoolean? = null,
+    fromRenderProcessGone: Boolean = false
 ) {
     if (webView == null) return
     if (destroyedFlag != null && !destroyedFlag.compareAndSet(false, true)) return
     runCatching {
-        webView.stopLoading()
-        webView.onPause()
-        webView.webChromeClient = null
-        webView.webViewClient = WebViewClient()
-        webView.loadUrl("about:blank")
-        webView.removeAllViews()
         (webView.parent as? ViewGroup)?.removeView(webView)
-        Handler(Looper.getMainLooper()).post {
+        if (!fromRenderProcessGone) {
+            webView.stopLoading()
+            webView.onPause()
+            webView.clearHistory()
+            webView.webViewClient = WebViewClient()
+        }
+        webView.webChromeClient = null
+        webView.removeAllViews()
+        if (Looper.myLooper() == Looper.getMainLooper()) {
             runCatching { webView.destroy() }
+        } else {
+            Handler(Looper.getMainLooper()).post {
+                runCatching { webView.destroy() }
+            }
         }
     }.onFailure { err ->
         Log.w(PLAYER_TAG, "WebView cleanup ignored: ${err.message}")
@@ -322,15 +366,18 @@ fun HiddenWebStreamSniffer(
     val isDestroyed = remember(targetUrl) { AtomicBoolean(false) }
 
     val isYouTubeWatch = remember(targetUrl) {
-        targetUrl.contains("youtube.com/watch", ignoreCase = true) ||
+        targetUrl.contains("youtube.com/", ignoreCase = true) ||
+            targetUrl.contains("youtube-nocookie.com/", ignoreCase = true) ||
             targetUrl.contains("youtu.be/", ignoreCase = true)
     }
 
     val snifferWebView = remember(context, targetUrl) {
         runCatching {
             WebView(context).apply {
+                // Hidden 1dp sniffer never renders to screen; software layer prevents emulator GL/GPU renderer crashes
+                setLayerType(View.LAYER_TYPE_SOFTWARE, null)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                    setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, true)
                 }
                 settings.apply {
                     javaScriptEnabled = true
@@ -338,6 +385,13 @@ fun HiddenWebStreamSniffer(
                     loadsImagesAutomatically = false
                     blockNetworkImage = true
                     mediaPlaybackRequiresUserGesture = true
+                    cacheMode = WebSettings.LOAD_NO_CACHE
+                    allowFileAccess = false
+                    allowContentAccess = false
+                    setSupportZoom(false)
+                    builtInZoomControls = false
+                    displayZoomControls = false
+                    setGeolocationEnabled(false)
                     mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         safeBrowsingEnabled = false
@@ -365,6 +419,7 @@ fun HiddenWebStreamSniffer(
     }
 
     LaunchedEffect(snifferWebView, targetUrl) {
+        if (isDestroyed.get()) return@LaunchedEffect
         val defaultHeaders = mapOf(
             "User-Agent" to (snifferWebView.settings.userAgentString ?: ""),
             "Referer" to targetUrl
@@ -387,7 +442,9 @@ fun HiddenWebStreamSniffer(
             if (clean.isBlank() || !isFullPlayableCapture(clean)) return
             if (delivered.compareAndSet(false, true)) {
                 mainHandler.post {
-                    runCatching { snifferWebView.stopLoading() }
+                    if (!isDestroyed.get()) {
+                        runCatching { snifferWebView.stopLoading() }
+                    }
                     latestCaptured(clean, headers)
                 }
             }
@@ -406,6 +463,9 @@ fun HiddenWebStreamSniffer(
                 view: WebView?,
                 request: WebResourceRequest?
             ): WebResourceResponse? {
+                if (isDestroyed.get() || delivered.get()) {
+                    return emptySnifferResponse()
+                }
                 val reqUrl = request?.url?.toString().orEmpty()
                 if (reqUrl.isNotBlank() && isFullPlayableCapture(reqUrl)) {
                     val reqHeaders = HashMap(request?.requestHeaders ?: defaultHeaders)
@@ -413,6 +473,10 @@ fun HiddenWebStreamSniffer(
                         reqHeaders["Referer"] = targetUrl
                     }
                     tryDeliverCaptured(reqUrl, reqHeaders)
+                    return emptySnifferResponse()
+                }
+                if (shouldBlockSnifferSubresource(reqUrl)) {
+                    return emptySnifferResponse()
                 }
                 return super.shouldInterceptRequest(view, request)
             }
@@ -469,6 +533,7 @@ fun HiddenWebStreamSniffer(
                 error: WebResourceError?
             ) {
                 super.onReceivedError(view, request, error)
+                if (isDestroyed.get()) return
                 if (request?.isForMainFrame == true && delivered.compareAndSet(false, true)) {
                     latestFailed()
                 }
@@ -478,7 +543,13 @@ fun HiddenWebStreamSniffer(
                 view: WebView?,
                 detail: RenderProcessGoneDetail?
             ): Boolean {
-                safelyDestroyWebView(view, isDestroyed)
+                val didCrash = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    detail?.didCrash() == true
+                } else {
+                    true
+                }
+                Log.w(PLAYER_TAG, "Hidden sniffer renderer gone (didCrash=$didCrash)")
+                safelyDestroyWebView(view, isDestroyed, fromRenderProcessGone = true)
                 if (delivered.compareAndSet(false, true)) {
                     mainHandler.post { latestFailed() }
                 }
@@ -491,7 +562,9 @@ fun HiddenWebStreamSniffer(
 
         delay(SNIFFER_TIMEOUT_MS)
         if (delivered.compareAndSet(false, true)) {
-            runCatching { snifferWebView.stopLoading() }
+            if (!isDestroyed.get()) {
+                runCatching { snifferWebView.stopLoading() }
+            }
             latestFailed()
         }
     }
@@ -518,6 +591,8 @@ fun SilentEmbeddedWebPlayer(
     val context = LocalContext.current
     var isPageLoading by remember(embedUrl) { mutableStateOf(true) }
     var hasRenderCrash by remember(embedUrl) { mutableStateOf(false) }
+    var renderAttempt by remember(embedUrl) { mutableIntStateOf(0) }
+    var forceSoftwareLayer by remember(embedUrl) { mutableStateOf(false) }
 
     if (hasRenderCrash) {
         Box(
@@ -533,14 +608,6 @@ fun SilentEmbeddedWebPlayer(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                     alpha = 0.28f
-                )
-            } else {
-                Image(
-                    painter = painterResource(id = R.drawable.rahma_hero_banner),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                    alpha = 0.25f
                 )
             }
             Column(
@@ -583,13 +650,16 @@ fun SilentEmbeddedWebPlayer(
         return
     }
 
-    val isDestroyed = remember(embedUrl) { AtomicBoolean(false) }
-    val webView = remember(context, embedUrl) {
+    val isDestroyed = remember(embedUrl, renderAttempt) { AtomicBoolean(false) }
+    val webView = remember(context, embedUrl, renderAttempt) {
         runCatching {
             WebView(context).apply {
                 setBackgroundColor(AndroidColor.BLACK)
+                if (forceSoftwareLayer) {
+                    setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                    setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
                 }
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -602,6 +672,9 @@ fun SilentEmbeddedWebPlayer(
                     loadWithOverviewMode = true
                     useWideViewPort = true
                     cacheMode = WebSettings.LOAD_DEFAULT
+                    allowFileAccess = false
+                    allowContentAccess = false
+                    setGeolocationEnabled(false)
                     mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         safeBrowsingEnabled = false
@@ -617,14 +690,15 @@ fun SilentEmbeddedWebPlayer(
     }
 
     if (webView == null) {
-        LaunchedEffect(Unit) {
+        LaunchedEffect(embedUrl, renderAttempt) {
             hasRenderCrash = true
             isPageLoading = false
         }
         return
     }
 
-    LaunchedEffect(webView, embedUrl) {
+    LaunchedEffect(webView, embedUrl, renderAttempt) {
+        if (isDestroyed.get()) return@LaunchedEffect
         isPageLoading = true
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(
@@ -633,11 +707,15 @@ fun SilentEmbeddedWebPlayer(
             ): Boolean {
                 val target = request?.url?.toString()?.lowercase() ?: return true
                 val baseHost = runCatching { android.net.Uri.parse(embedUrl).host?.lowercase().orEmpty() }.getOrDefault("")
-                val isAllowedEmbed = target.contains("/embed/") ||
+                val isAllowedEmbed = target.contains("/embed") ||
                     target.contains("youtube-nocookie.com/embed") ||
                     target.contains("instagram.com/reel") ||
+                    target.contains("instagram.com/p/") ||
+                    target.contains("cdninstagram.com") ||
                     target.contains("tiktok.com/embed") ||
                     target.contains("facebook.com/plugins/video.php") ||
+                    target.contains("open.spotify.com/embed") ||
+                    target.contains("w.soundcloud.com/player") ||
                     (baseHost.isNotBlank() && target.contains(baseHost))
                 return !isAllowedEmbed
             }
@@ -653,6 +731,8 @@ fun SilentEmbeddedWebPlayer(
                             var style = document.createElement('style');
                             style.innerHTML = '.ytp-chrome-top, .ytp-youtube-button, .ytp-watermark, .ytp-pause-overlay { display: none !important; opacity: 0 !important; pointer-events: none !important; } body, html { background: #000 !important; margin: 0 !important; overflow: hidden !important; }';
                             document.head.appendChild(style);
+                            var v = document.querySelector('video');
+                            if (v) { v.playsInline = true; v.play().catch(function(){}); }
                         } catch(e) {}
                     })();
                     """.trimIndent(),
@@ -666,6 +746,7 @@ fun SilentEmbeddedWebPlayer(
                 error: WebResourceError?
             ) {
                 super.onReceivedError(view, request, error)
+                if (isDestroyed.get()) return
                 if (request?.isForMainFrame == true) {
                     isPageLoading = false
                 }
@@ -680,10 +761,17 @@ fun SilentEmbeddedWebPlayer(
                 } else {
                     true
                 }
-                Log.w(PLAYER_TAG, "WebView render process gone (didCrash=$didCrash), switching to native fallback")
-                safelyDestroyWebView(view, isDestroyed)
-                isPageLoading = false
-                hasRenderCrash = true
+                Log.w(PLAYER_TAG, "WebView render process gone (didCrash=$didCrash, attempt=$renderAttempt)")
+                safelyDestroyWebView(view, isDestroyed, fromRenderProcessGone = true)
+                if (renderAttempt == 0) {
+                    // Retry once with a fresh WebView instance forced to software compositing
+                    forceSoftwareLayer = true
+                    renderAttempt = 1
+                    isPageLoading = true
+                } else {
+                    isPageLoading = false
+                    hasRenderCrash = true
+                }
                 return true
             }
         }

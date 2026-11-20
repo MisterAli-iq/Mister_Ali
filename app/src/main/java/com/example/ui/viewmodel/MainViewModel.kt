@@ -53,13 +53,16 @@ import com.example.model.DownloadType
 import com.example.model.DownloadedMedia
 import com.example.model.LinkSourceConfig
 import com.example.model.LinkSourceType
+import com.example.model.LocalMediaDisplayMode
 import com.example.model.LocalMediaType
 import com.example.model.PlayerEngineMode
 import com.example.model.PreferredQuality
 import com.example.model.RahmaReel
+import com.example.model.RecentPlayedItem
 import com.example.model.ReelComment
 import com.example.model.Song
 import com.example.model.SongCategory
+import com.example.model.SongSortOption
 import com.example.model.VideoAspectMode
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
@@ -72,6 +75,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -139,6 +144,8 @@ data class UiState(
     val currentTab: ScreenTab = ScreenTab.HOME,
     val selectedLibraryTab: Int = 0,
     val selectedCategory: SongCategory = SongCategory.ALL,
+    val selectedHomeSourceFilter: LinkSourceType? = null,
+    val sortOption: SongSortOption = SongSortOption.DEFAULT,
     val searchQuery: String = "",
     val isSearchActive: Boolean = false,
     val isSearchingOnline: Boolean = false,
@@ -161,7 +168,7 @@ data class UiState(
     val localFiles: List<LocalFileEntity> = emptyList(),
     val playlists: List<PlaylistEntity> = emptyList(),
     val playlistItems: List<PlaylistItemEntity> = emptyList(),
-    val recentPlayed: List<Song> = emptyList(),
+    val recentPlayed: List<RecentPlayedItem> = emptyList(),
     val settings: AppSettings = AppSettings(),
     val notifications: List<AppNotification> = emptyList(),
     val unreadNotificationsCount: Int = 0,
@@ -215,14 +222,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // Fetch unlimited official @RahmaRiad channel media on startup
         refreshChannelFeed()
 
-        // Observe live channel media + imported media + featured prefs -> drive Home, Featured & Reels feeds
+        // Observe live channel media + imported media + local device files + featured prefs + settings -> drive Home, Featured & Reels feeds
+        val importedAndLocalSongsFlow = combine(
+            repository.getImportedSongs(),
+            repository.getAllLocalFiles(),
+            settingsManager.settings.map { it.showLocalMediaInHomeFeed && it.showLocalDeviceFiles }.distinctUntilChanged()
+        ) { imported, local, showLocalInHome ->
+            if (showLocalInHome) {
+                val localAsSongs = local.filter {
+                    val t = LocalMediaScanner.resolveEntityMediaType(it)
+                    t == "VIDEO" || t == "AUDIO"
+                }.map { file ->
+                    val isVideo = LocalMediaScanner.resolveEntityMediaType(file) == "VIDEO"
+                    Song(
+                        id = "local_${file.id}",
+                        title = file.displayName,
+                        arabicTitle = file.displayName,
+                        category = SongCategory.LOCAL_MEDIA,
+                        durationSeconds = 0,
+                        durationFormatted = file.durationFormatted.ifBlank { if (isVideo) "فيديو محلي" else "صوت محلي" },
+                        viewsCount = "ملف محلي",
+                        likesCount = "ذاكرة الجهاز",
+                        publishDate = "محلي",
+                        releaseYear = "محلي",
+                        sourcePlatform = "ملف محلي • ${file.folderName}",
+                        channelHandle = file.folderName,
+                        mediaType = if (isVideo) "VIDEO" else "AUDIO",
+                        isShort = false,
+                        isUserImported = true,
+                        isFeatured = false,
+                        externalUrl = file.uriString,
+                        resolvedStreamUrl = file.uriString,
+                        thumbnailUrl = if (isVideo) file.uriString else null
+                    )
+                }
+                imported + localAsSongs
+            } else {
+                imported
+            }
+        }
+
         viewModelScope.launch {
             combine(
                 repository.getCachedChannelMedia(),
-                repository.getImportedSongs(),
+                importedAndLocalSongsFlow,
                 repository.getImportedReels(),
-                repository.getFeaturedPreferences()
-            ) { channelSongs, importedSongs, importedReels, featuredPrefs ->
+                repository.getFeaturedPreferences(),
+                settingsManager.settings
+            ) { channelSongs, importedSongs, importedReels, featuredPrefs, activeSettings ->
                 var autoFeaturedCount = 0
                 val rawCombined = (importedSongs + channelSongs).sortedByDescending { song ->
                     when {
@@ -241,12 +288,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     song.copy(isFeatured = isFeat)
                 }
-                val featuredOnly = combinedSongs.filter { it.isFeatured }
+                val featuredOnly = RahmaCatalog.filterByEnabledSources(
+                    combinedSongs.filter { it.isFeatured },
+                    activeSettings
+                )
                 val channelShortsAsReels = channelSongs
                     .filter { it.isShort }
                     .map { s ->
+                        val lowerUrl = s.externalUrl?.lowercase().orEmpty()
                         val isIg = s.channelHandle.equals(RahmaCatalog.OFFICIAL_INSTAGRAM_HANDLE, ignoreCase = true) ||
-                            s.externalUrl?.contains("instagram.com", ignoreCase = true) == true
+                            lowerUrl.contains("instagram.com")
+                        val isTt = lowerUrl.contains("tiktok.com")
+                        val isFb = lowerUrl.contains("facebook.com") || lowerUrl.contains("fb.watch")
+                        val dynamicTags = when {
+                            isIg -> listOf("رحمة_رياض", "انستغرام", "ريلز")
+                            isTt -> listOf("رحمة_رياض", "تيك توك", "ريلز")
+                            isFb -> listOf("رحمة_رياض", "فيسبوك", "ريلز")
+                            else -> listOf("رحمة_رياض", "ريلز")
+                        }
                         RahmaReel(
                             id = s.id,
                             title = s.arabicTitle,
@@ -258,18 +317,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             songTitle = s.arabicTitle,
                             dateText = s.publishDate,
                             isUserImported = false,
-                            tags = if (isIg) listOf("رحمة_رياض", "انستغرام", "ريلز") else listOf("رحمة_رياض", "ريلز")
+                            tags = dynamicTags,
+                            channelHandle = s.channelHandle
                         )
                     }
-                val combinedReels = importedReels + channelShortsAsReels
-                listOf(combinedSongs, featuredOnly, combinedReels)
-            }.collectLatest { results ->
-                @Suppress("UNCHECKED_CAST")
-                val combinedSongs = results[0] as List<Song>
-                @Suppress("UNCHECKED_CAST")
-                val featuredOnly = results[1] as List<Song>
-                @Suppress("UNCHECKED_CAST")
-                val combinedReels = results[2] as List<RahmaReel>
+                val combinedReels = RahmaCatalog.filterReelsByEnabledSources(
+                    importedReels + channelShortsAsReels,
+                    activeSettings
+                )
+                Triple(combinedSongs, featuredOnly, combinedReels) to activeSettings
+            }.collectLatest { (feeds, activeSettings) ->
+                val (combinedSongs, featuredOnly, combinedReels) = feeds
                 _uiState.update { current ->
                     current.copy(
                         allSongs = combinedSongs,
@@ -278,7 +336,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             allSongs = combinedSongs,
                             smartRemoteSongs = current.smartSearchResults,
                             category = current.selectedCategory,
-                            query = current.searchQuery
+                            query = current.searchQuery,
+                            settings = activeSettings,
+                            sortOption = current.sortOption,
+                            likedIds = current.likedIds,
+                            sourceFilter = current.selectedHomeSourceFilter
                         ),
                         reels = combinedReels
                     )
@@ -296,7 +358,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // Collect persistent likes for Reels and Player
         viewModelScope.launch {
             repository.getLikedReelIds().collectLatest { ids ->
-                _uiState.update { it.copy(likedIds = ids) }
+                _uiState.update { current ->
+                    current.copy(
+                        likedIds = ids,
+                        songs = applyFilterAndSearch(
+                            allSongs = current.allSongs,
+                            smartRemoteSongs = current.smartSearchResults,
+                            category = current.selectedCategory,
+                            query = current.searchQuery,
+                            settings = current.settings,
+                            sortOption = current.sortOption,
+                            likedIds = ids,
+                            sourceFilter = current.selectedHomeSourceFilter
+                        )
+                    )
+                }
             }
         }
 
@@ -356,22 +432,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         // Collect settings and sync with ExoPlayer & local media observers
+        var previousSourceSignature: Pair<Map<LinkSourceType, Pair<Boolean, String>>, List<String>>? = null
         viewModelScope.launch {
             settingsManager.settings.collectLatest { s ->
                 _uiState.update { current ->
+                    val nextSourceFilter = current.selectedHomeSourceFilter?.takeIf { s.configFor(it).enabled }
                     current.copy(
                         settings = s,
+                        selectedHomeSourceFilter = nextSourceFilter,
                         songs = applyFilterAndSearch(
                             allSongs = current.allSongs,
                             smartRemoteSongs = current.smartSearchResults,
                             category = current.selectedCategory,
                             query = current.searchQuery,
-                            settings = s
+                            settings = s,
+                            sortOption = current.sortOption,
+                            likedIds = current.likedIds,
+                            sourceFilter = nextSourceFilter
                         )
                     )
                 }
                 applyExoPlayerSettings(s)
                 registerLocalMediaObservers(s.grantedLocalFolderUris.toSet())
+
+                val sourceSignature = s.linkSources.mapValues { it.value.enabled to it.value.customUrl } to s.customLinkDomains
+                val prev = previousSourceSignature
+                previousSourceSignature = sourceSignature
+                if (prev != null && prev != sourceSignature) {
+                    refreshChannelFeedWithSettings(s)
+                }
             }
         }
 
@@ -405,17 +494,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Collect recent played songs
+        // Collect recent played songs with playback timestamps
         viewModelScope.launch {
             combine(
                 repository.getRecentPlayed(),
-                _uiState
-            ) { recentList, state ->
+                _uiState.map { it.allSongs }.distinctUntilChanged()
+            ) { recentList, allSongs ->
                 recentList.mapNotNull { recentEntity ->
-                    state.allSongs.find { it.id == recentEntity.songId }
+                    allSongs.find { it.id == recentEntity.songId }?.let { song ->
+                        RecentPlayedItem(song = song, playedAt = recentEntity.playedAt)
+                    }
                 }
-            }.collectLatest { mappedSongs ->
-                _uiState.update { it.copy(recentPlayed = mappedSongs) }
+            }.collectLatest { mappedItems ->
+                _uiState.update { it.copy(recentPlayed = mappedItems) }
             }
         }
     }
@@ -698,11 +789,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshChannelFeed() {
+    fun refreshChannelFeed() = refreshChannelFeedWithSettings(overrideSettings = null)
+
+    private fun refreshChannelFeedWithSettings(overrideSettings: AppSettings?) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingFeed = true) }
             try {
-                val page = repository.syncOfficialChannelPage(continuationToken = null)
+                val activeSettings = overrideSettings ?: settingsManager.settings.value
+                val page = repository.syncOfficialChannelPage(
+                    continuationToken = null,
+                    settings = activeSettings
+                )
                 nextChannelContinuationToken = page.nextContinuationToken
                 _uiState.update {
                     it.copy(hasMoreChannelMedia = !page.nextContinuationToken.isNullOrBlank())
@@ -725,7 +822,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingMoreChannel = true) }
             try {
-                val page = repository.syncOfficialChannelPage(token)
+                val page = repository.syncOfficialChannelPage(token, _uiState.value.settings)
                 nextChannelContinuationToken = page.nextContinuationToken
                 _uiState.update {
                     it.copy(hasMoreChannelMedia = !page.nextContinuationToken.isNullOrBlank())
@@ -741,31 +838,107 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setSortOption(option: SongSortOption) {
+        _uiState.update { current ->
+            current.copy(
+                sortOption = option,
+                songs = applyFilterAndSearch(current.allSongs, current.smartSearchResults, current.selectedCategory, current.searchQuery, current.settings, option)
+            )
+        }
+    }
+
+    fun selectHomeSourceFilter(sourceType: LinkSourceType?) {
+        _uiState.update { current ->
+            current.copy(
+                selectedHomeSourceFilter = sourceType,
+                songs = applyFilterAndSearch(
+                    allSongs = current.allSongs,
+                    smartRemoteSongs = current.smartSearchResults,
+                    category = current.selectedCategory,
+                    query = current.searchQuery,
+                    settings = current.settings,
+                    sortOption = current.sortOption,
+                    likedIds = current.likedIds,
+                    sourceFilter = sourceType
+                )
+            )
+        }
+    }
+
+    fun toggleDownloadsGridView() {
+        settingsManager.updateDownloadsGridView(!_uiState.value.settings.isDownloadsGridView)
+    }
+
     private fun applyFilterAndSearch(
         allSongs: List<Song>,
         smartRemoteSongs: List<Song>,
         category: SongCategory,
         query: String,
-        settings: AppSettings = _uiState.value.settings
+        settings: AppSettings = _uiState.value.settings,
+        sortOption: SongSortOption = _uiState.value.sortOption,
+        likedIds: Set<String> = _uiState.value.likedIds,
+        sourceFilter: LinkSourceType? = _uiState.value.selectedHomeSourceFilter
     ): List<Song> {
         val catFiltered = RahmaCatalog.filterByCategory(allSongs, category)
-        if (query.isBlank()) {
-            return catFiltered
-        }
         val scopedLocal = RahmaCatalog.filterByEnabledSources(catFiltered, settings)
-        val remoteFiltered = if (category == SongCategory.ALL) {
-            RahmaCatalog.filterByEnabledSources(smartRemoteSongs, settings)
+        val searched = if (query.isBlank()) {
+            scopedLocal
         } else {
-            emptyList()
+            val remoteFiltered = if (category == SongCategory.ALL) {
+                RahmaCatalog.filterByEnabledSources(smartRemoteSongs, settings)
+            } else {
+                emptyList()
+            }
+            RahmaCatalog.mergeAndRankSmartSearch(scopedLocal, remoteFiltered, query)
         }
-        return RahmaCatalog.mergeAndRankSmartSearch(scopedLocal, remoteFiltered, query)
+        val sourceScoped = RahmaCatalog.filterBySourceType(searched, sourceFilter, settings.customLinkDomains)
+        val balanced = if (sortOption == SongSortOption.DEFAULT) {
+            RahmaCatalog.interleaveByPlatform(
+                songs = sourceScoped,
+                customDomains = settings.customLinkDomains,
+                leadingOfficialLimit = if (query.isBlank()) 2 else 1
+            )
+        } else {
+            sourceScoped
+        }
+        return sortSongs(balanced, sortOption, likedIds)
+    }
+
+    private fun sortSongs(songs: List<Song>, sortOption: SongSortOption, likedIds: Set<String>): List<Song> {
+        return when (sortOption) {
+            SongSortOption.DEFAULT -> songs
+            SongSortOption.LATEST -> songs.sortedByDescending { it.publishDate.ifBlank { it.releaseYear } }
+            SongSortOption.MOST_VIEWED -> songs.sortedByDescending { song ->
+                parseMetric(song.viewsCount) + if (RahmaCatalog.isOfficialRahmaChannel(song)) 1000000 else 0
+            }
+            SongSortOption.MOST_LIKED -> songs.sortedByDescending { song ->
+                (if (likedIds.contains(song.id)) 10000 else 0) + parseMetric(song.likesCount) + if (RahmaCatalog.isOfficialRahmaChannel(song)) 5000 else 0
+            }
+        }
+    }
+
+    private fun parseMetric(value: String): Long {
+        val clean = value.lowercase().replace(",", "").replace("٬", "").trim()
+        if (clean.isBlank()) return 0L
+        val num = Regex("""([0-9]+(?:\.[0-9]+)?)""").find(clean)?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: return 0L
+        return when {
+            clean.contains("مليار") || Regex("""\b\d+(?:\.\d+)?\s*b\b""").containsMatchIn(clean) -> (num * 1_000_000_000.0).toLong()
+            clean.contains("مليون") || clean.contains("m") -> (num * 1_000_000.0).toLong()
+            clean.contains("ألف") || clean.contains("الف") || clean.contains("k") -> (num * 1_000.0).toLong()
+            else -> num.toLong()
+        }
     }
 
     fun selectTab(tab: ScreenTab) {
         if (tab == ScreenTab.SHORTS && _activePlayer.value?.isPlaying == true) {
             withActivePlayer { pause() }
         }
-        _uiState.update { it.copy(currentTab = tab) }
+        _uiState.update {
+            it.copy(
+                currentTab = tab,
+                selectedLibraryTab = if (tab == ScreenTab.DOWNLOADS) 0 else it.selectedLibraryTab
+            )
+        }
     }
 
     fun setLibraryTab(tabIndex: Int) {
@@ -854,12 +1027,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun runGroundedSearch(query: String = _uiState.value.searchQuery) {
         val targetQuery = query.trim().ifBlank { "أحدث أغاني وحفلات وأخبار رحمة رياض @RahmaRiad" }
         val currentSettings = _uiState.value.settings
-        val enabledTypes = LinkSourceType.twelvePlatforms.filter { currentSettings.configFor(it).enabled }
+        val enabledTypes = LinkSourceType.entries.filter { currentSettings.configFor(it).enabled }
         groundedSearchJob?.cancel()
         groundedSearchJob = viewModelScope.launch {
             SearchGroundingService.streamGroundedSearch(
                 rawQuery = targetQuery,
-                enabledSources = enabledTypes
+                enabledSources = enabledTypes,
+                customDomains = currentSettings.customLinkDomains,
+                settings = currentSettings
             ).collect { state ->
                 _uiState.update { it.copy(groundedSearchState = state) }
             }
@@ -874,7 +1049,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun executeSmartSearch(query: String) {
         try {
             val currentSettings = _uiState.value.settings
-            val remoteResults = repository.smartSearchOnline(query)
+            val remoteResults = repository.smartSearchOnline(query, currentSettings)
             val scopedRemote = RahmaCatalog.filterByEnabledSources(remoteResults, currentSettings)
             _uiState.update { current ->
                 if (current.searchQuery.trim() != query) {
@@ -1161,11 +1336,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     song.channelHandle
                 }
+            val existingThumb = song.thumbnailUrl?.takeIf { it.startsWith("http", ignoreCase = true) }
             val updatedSong = song.copy(
                 resolvedStreamUrl = directPlayUrl,
                 durationSeconds = if (result.durationSeconds > 0) result.durationSeconds else song.durationSeconds,
                 arabicTitle = if (song.arabicTitle.startsWith("تشغيل مباشر") && !result.title.isNullOrBlank()) result.title else song.arabicTitle,
-                thumbnailUrl = song.thumbnailUrl ?: result.thumbnailUrl,
+                thumbnailUrl = existingThumb ?: result.thumbnailUrl?.takeIf { it.startsWith("http", ignoreCase = true) },
                 sourcePlatform = resolvedChannelName ?: song.sourcePlatform,
                 channelHandle = resolvedChannelHandle
             )
@@ -1281,15 +1457,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             stop()
             clearMediaItems()
         }
+        val embedFallback = _playerState.value.fallbackEmbedUrl
+        val allowEmbed = _uiState.value.settings.silentWebFallbackEnabled && !embedFallback.isNullOrBlank()
         _playerState.update {
-            it.copy(
-                snifferTargetUrl = null,
-                isResolvingStream = false,
-                isBuffering = false,
-                isPlaying = false,
-                recoveryStatusMessage = null,
-                playbackError = "تعذر تشغيل الفيديو حالياً، اضغط إعادة المحاولة"
-            )
+            if (allowEmbed) {
+                it.copy(
+                    snifferTargetUrl = null,
+                    isResolvingStream = false,
+                    isBuffering = false,
+                    isPlaying = false,
+                    useWebFallback = true,
+                    activeEngineMode = PlayerEngineMode.WEB_ALTERNATIVE,
+                    recoveryStatusMessage = null,
+                    playbackError = null
+                )
+            } else {
+                it.copy(
+                    snifferTargetUrl = null,
+                    isResolvingStream = false,
+                    isBuffering = false,
+                    isPlaying = false,
+                    recoveryStatusMessage = null,
+                    playbackError = "تعذر تشغيل الفيديو حالياً، اضغط إعادة المحاولة"
+                )
+            }
         }
     }
 
@@ -1430,6 +1621,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _playerState.update {
                 it.copy(
                     fallbackEmbedUrl = embedCandidate,
+                    snifferTargetUrl = null,
                     useWebFallback = true,
                     activeEngineMode = PlayerEngineMode.WEB_ALTERNATIVE,
                     isBuffering = false,
@@ -2258,6 +2450,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun scanComprehensiveDeviceMedia() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingFeed = true) }
+            val granted = _uiState.value.settings.grantedLocalFolderUris.toSet()
+            val scanned = LocalMediaScanner.scanAllDeviceMedia(getApplication(), granted)
+            repository.saveLocalFiles(scanned)
+            _uiState.update { it.copy(isLoadingFeed = false) }
+            showSnackbar("تم فحص ذاكرة الهاتف بالكامل وتم العثور على ${scanned.size} ملف وسائط 📱")
+        }
+    }
+
+    fun setLocalMediaDisplayMode(mode: LocalMediaDisplayMode) {
+        settingsManager.updateLocalMediaDisplayMode(mode)
+    }
+
+    fun updateShowLocalMediaInHomeFeed(show: Boolean) {
+        settingsManager.updateShowLocalMediaInHomeFeed(show)
+        showSnackbar(if (show) "سيتم عرض وسائط الهاتف في الصفحة الرئيسية والبحث 📱" else "تم إخفاء وسائط الهاتف من الصفحة الرئيسية")
+    }
+
+    fun updateShowReelsInHome(show: Boolean) {
+        settingsManager.updateShowReelsInHome(show)
+        showSnackbar(if (show) "سيتم عرض قسم الريلز في الصفحة الرئيسية ✨" else "تم إخفاء قسم الريلز من الصفحة الرئيسية")
+    }
+
+    fun updateShowReelsCount(show: Boolean) {
+        settingsManager.updateShowReelsCount(show)
+        showSnackbar(if (show) "تم تفعيل عرض عدد الريلزات 🔢" else "تم إخفاء قراءة عدد الريلزات")
+    }
+
     private fun registerLocalMediaObservers(grantedFolders: Set<String>) {
         val resolver = getApplication<Application>().contentResolver
         mediaContentObserver?.let { existing ->
@@ -2445,6 +2667,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             playSong(playlistSongs.first(), expandPlayer = true)
         } else {
             showSnackbar("قائمة التشغيل فارغة، أضف مقاطع إليها أولاً")
+        }
+    }
+
+    fun deleteRecentHistoryItem(songId: String) {
+        viewModelScope.launch {
+            repository.deleteRecentHistoryItem(songId)
+            showSnackbar("تم حذف العنصر من سجل الاستماع")
         }
     }
 

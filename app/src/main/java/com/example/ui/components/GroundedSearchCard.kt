@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.remote.GroundedSearchUiState
 import com.example.data.remote.GroundedWebSource
+import com.example.data.remote.LinkValidator
 import com.example.ui.theme.YouTubeGold
 import com.example.ui.theme.YouTubeRed
 import com.example.ui.theme.YouTubeSurface
@@ -65,6 +66,7 @@ fun GroundedSearchCard(
     onRetry: (String) -> Unit,
     onDismiss: () -> Unit,
     onPlayMediaSource: (String) -> Unit = {},
+    customDomains: List<String> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val uriHandler = LocalUriHandler.current
@@ -162,6 +164,7 @@ fun GroundedSearchCard(
                             webQueries = state.webQueries,
                             sources = state.sources,
                             isStreaming = true,
+                            customDomains = customDomains,
                             onSourceClick = { source ->
                                 if (isPlayableVideoHost(source.uri)) {
                                     onPlayMediaSource(source.uri)
@@ -178,6 +181,7 @@ fun GroundedSearchCard(
                             webQueries = state.webQueries,
                             sources = state.sources,
                             isStreaming = false,
+                            customDomains = customDomains,
                             onSourceClick = { source ->
                                 if (isPlayableVideoHost(source.uri)) {
                                     onPlayMediaSource(source.uri)
@@ -253,6 +257,7 @@ private fun GroundedBodyContent(
     webQueries: List<String>,
     sources: List<GroundedWebSource>,
     isStreaming: Boolean,
+    customDomains: List<String> = emptyList(),
     onSourceClick: (GroundedWebSource) -> Unit
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -356,6 +361,7 @@ private fun GroundedBodyContent(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Column {
+                            val detectedSourceLabel = LinkValidator.detectSource(source.uri, customDomains).sourceLabelArabic
                             Text(
                                 text = source.title,
                                 color = Color.White,
@@ -364,15 +370,13 @@ private fun GroundedBodyContent(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (source.domain.isNotBlank()) {
-                                Text(
-                                    text = source.domain,
-                                    color = YouTubeTextSecondary,
-                                    fontSize = 9.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                            Text(
+                                text = if (source.domain.isNotBlank()) "المصدر: $detectedSourceLabel • ${source.domain}" else "المصدر: $detectedSourceLabel",
+                                color = YouTubeGold,
+                                fontSize = 9.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }

@@ -37,12 +37,10 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.OfflinePin
 import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -193,8 +191,10 @@ fun RahmaRiadApp(
                 if (!playerState.isExpanded) {
                     YouTubeTopBar(
                         unreadNotificationsCount = uiState.unreadNotificationsCount,
+                        favoritesCount = uiState.favoriteIds.size,
                         isGridView = uiState.settings.isGridView,
                         onNotificationClick = { viewModel.selectTab(ScreenTab.NOTIFICATIONS) },
+                        onFavoritesClick = { viewModel.selectTab(ScreenTab.FAVORITES) },
                         onToggleGridView = viewModel::toggleGridView
                     )
                 }
@@ -218,7 +218,7 @@ fun RahmaRiadApp(
                             )
                         }
 
-                        // Clean 5-Item Bottom Navigation Bar: Home, Shorts, Favorites, Library, Settings
+                        // Clean 4-Item Bottom Navigation Bar: Home, Shorts, Favorites, Library (Settings is inside Library top bar)
                         NavigationBar(
                             containerColor = customTheme.background,
                             contentColor = Color.White,
@@ -265,32 +265,15 @@ fun RahmaRiadApp(
                                 modifier = Modifier.testTag("nav_item_shorts")
                             )
 
+                            val isLibraryOrSettings = uiState.currentTab == ScreenTab.DOWNLOADS ||
+                                uiState.currentTab == ScreenTab.SETTINGS ||
+                                uiState.currentTab == ScreenTab.ABOUT
                             NavigationBarItem(
-                                selected = uiState.currentTab == ScreenTab.FAVORITES,
-                                onClick = { viewModel.selectTab(ScreenTab.FAVORITES) },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (uiState.currentTab == ScreenTab.FAVORITES) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                                        contentDescription = "المفضلة"
-                                    )
-                                },
-                                label = { Text("المفضلة", fontSize = 11.sp, fontWeight = FontWeight.Bold) },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = Color.White,
-                                    selectedTextColor = Color.White,
-                                    indicatorColor = YouTubeRed,
-                                    unselectedIconColor = YouTubeTextSecondary,
-                                    unselectedTextColor = YouTubeTextSecondary
-                                ),
-                                modifier = Modifier.testTag("nav_item_favorites")
-                            )
-
-                            NavigationBarItem(
-                                selected = uiState.currentTab == ScreenTab.DOWNLOADS,
+                                selected = isLibraryOrSettings,
                                 onClick = { viewModel.selectTab(ScreenTab.DOWNLOADS) },
                                 icon = {
                                     Icon(
-                                        imageVector = if (uiState.currentTab == ScreenTab.DOWNLOADS) Icons.Filled.OfflinePin else Icons.Outlined.OfflinePin,
+                                        imageVector = if (isLibraryOrSettings) Icons.Filled.OfflinePin else Icons.Outlined.OfflinePin,
                                         contentDescription = "المكتبة"
                                     )
                                 },
@@ -303,26 +286,6 @@ fun RahmaRiadApp(
                                     unselectedTextColor = YouTubeTextSecondary
                                 ),
                                 modifier = Modifier.testTag("nav_item_downloads")
-                            )
-
-                            NavigationBarItem(
-                                selected = uiState.currentTab == ScreenTab.SETTINGS,
-                                onClick = { viewModel.selectTab(ScreenTab.SETTINGS) },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (uiState.currentTab == ScreenTab.SETTINGS) Icons.Filled.Settings else Icons.Outlined.Settings,
-                                        contentDescription = "الإعدادات"
-                                    )
-                                },
-                                label = { Text("الإعدادات", fontSize = 11.sp, fontWeight = FontWeight.Bold) },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = Color.White,
-                                    selectedTextColor = Color.White,
-                                    indicatorColor = accentColor,
-                                    unselectedIconColor = customTheme.textSecondary,
-                                    unselectedTextColor = customTheme.textSecondary
-                                ),
-                                modifier = Modifier.testTag("nav_item_settings")
                             )
                         }
                     }
@@ -356,6 +319,7 @@ fun RahmaRiadApp(
                             isGridView = uiState.settings.isGridView,
                             hideCategoriesBar = uiState.settings.hideCategoriesBar,
                             hiddenCategories = uiState.settings.hiddenCategories,
+                            customLinkDomains = uiState.settings.customLinkDomains,
                             groundedSearchState = uiState.groundedSearchState,
                             onRunGroundedSearch = viewModel::runGroundedSearch,
                             onDismissGroundedSearch = viewModel::dismissGroundedSearch,
@@ -370,7 +334,17 @@ fun RahmaRiadApp(
                             onOpenExternalUrl = viewModel::openUrlInExternalBrowser,
                             onRefreshFeed = viewModel::refreshChannelFeed,
                             onLoadMoreChannel = viewModel::loadMoreChannelMedia,
-                            onOpenShorts = { viewModel.selectTab(ScreenTab.SHORTS) }
+                            onOpenShorts = { viewModel.selectTab(ScreenTab.SHORTS) },
+                            onOpenSettings = { viewModel.selectTab(ScreenTab.SETTINGS) },
+                            sortOption = uiState.sortOption,
+                            onSortOptionSelected = viewModel::setSortOption,
+                            selectedSourceFilter = uiState.selectedHomeSourceFilter,
+                            enabledSources = com.example.model.LinkSourceType.supportedPlatforms.filter {
+                                uiState.settings.configFor(it).enabled
+                            },
+                            onSourceFilterSelected = viewModel::selectHomeSourceFilter,
+                            showReelsInHome = uiState.settings.showReelsInHome,
+                            showReelsCount = uiState.settings.showReelsCount
                         )
                     }
 
@@ -409,6 +383,7 @@ fun RahmaRiadApp(
                             playlistItems = uiState.playlistItems,
                             recentPlayed = uiState.recentPlayed,
                             showLocalFiles = uiState.settings.showLocalDeviceFiles,
+                            customLinkDomains = uiState.settings.customLinkDomains,
                             downloadsStorageSizeFormatted = uiState.downloadsStorageSizeFormatted,
                             downloadStorageLocationTitle = uiState.settings.downloadStorageLocation.titleArabic,
                             onOpenDownloadSettings = { viewModel.selectTab(ScreenTab.SETTINGS) },
@@ -424,9 +399,15 @@ fun RahmaRiadApp(
                             onDeletePlaylist = viewModel::deletePlaylist,
                             onRemoveSongFromPlaylist = viewModel::removeSongFromPlaylist,
                             onPlayPlaylist = viewModel::playPlaylist,
+                            onDeleteRecentHistoryItem = viewModel::deleteRecentHistoryItem,
                             onClearRecentHistory = viewModel::clearRecentHistory,
                             onImportLocalFiles = { viewModel.selectTab(ScreenTab.SETTINGS) },
                             onScanDeviceMedia = viewModel::scanDeviceMedia,
+                            onComprehensiveScan = viewModel::scanComprehensiveDeviceMedia,
+                            localMediaDisplayMode = uiState.settings.localMediaDisplayMode,
+                            onSetLocalMediaDisplayMode = viewModel::setLocalMediaDisplayMode,
+                            isDownloadsGridView = uiState.settings.isDownloadsGridView,
+                            onToggleDownloadsGridView = viewModel::toggleDownloadsGridView,
                             onGoToHome = { viewModel.selectTab(ScreenTab.HOME) }
                         )
                     }
@@ -466,7 +447,7 @@ fun RahmaRiadApp(
                             onClearAllDownloads = viewModel::clearAllDownloads,
                             onClearCache = viewModel::clearCache,
                             onOpenAbout = { viewModel.selectTab(ScreenTab.ABOUT) },
-                            onBack = { viewModel.selectTab(ScreenTab.HOME) }
+                            onBack = { viewModel.selectTab(ScreenTab.DOWNLOADS) }
                         )
                     }
                 }

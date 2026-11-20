@@ -7,7 +7,8 @@ enum class SongCategory(val displayName: String) {
     CONCERTS("حفلات ومهرجانات"),
     MUSIC_VIDEO("فيديو كليب"),
     REELS("ريلز وشورتس"),
-    IMPORTED("روابطي المستوردة");
+    IMPORTED("روابطي المستوردة"),
+    LOCAL_MEDIA("الوسائط المحلية");
 
     val titleArabic: String
         get() = displayName
@@ -19,6 +20,13 @@ enum class SongCategory(val displayName: String) {
             return runCatching { valueOf(raw.trim()) }.getOrDefault(LATEST)
         }
     }
+}
+
+enum class SongSortOption(val displayName: String) {
+    DEFAULT("الافتراضي"),
+    MOST_VIEWED("الأكثر مشاهدة"),
+    MOST_LIKED("الأكثر إعجاباً"),
+    LATEST("الأحدث")
 }
 
 enum class DownloadType(val titleArabic: String) {
@@ -56,6 +64,7 @@ data class Song(
     val isVideoAvailable: Boolean = true,
     val youtubeVideoId: String = "",
     val thumbnailUrl: String? = null,
+    val channelAvatarUrl: String? = null,
     val sourcePlatform: String = "Rahma Riad | رحمة رياض",
     val publishDate: String = "",
     val externalUrl: String? = null,
@@ -119,6 +128,11 @@ data class AppNotification(
     val isNewRelease: Boolean = true,
     val thumbnailUrl: String? = null,
     val linkedUrl: String? = null
+)
+
+data class RecentPlayedItem(
+    val song: Song,
+    val playedAt: Long
 )
 
 data class AppUser(

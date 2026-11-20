@@ -176,8 +176,7 @@ fun NotificationsScreen(
                                         model = notif.thumbnailUrl,
                                         contentDescription = notif.title,
                                         contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize(),
-                                        error = painterResource(id = R.drawable.img_rahma_instagram_concert)
+                                        modifier = Modifier.fillMaxSize()
                                     )
                                 } else {
                                     Image(

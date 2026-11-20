@@ -33,6 +33,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.RahmaCatalog
 import com.example.model.Song
@@ -81,14 +82,29 @@ fun MiniPlayer(
             verticalAlignment = Alignment.CenterVertically
         ) {
             // Thumbnail
-            Image(
-                painter = painterResource(id = R.drawable.rahma_avatar),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(6.dp))
-            )
+            val miniThumb = RahmaCatalog.resolvedThumbnailUrl(song)
+                ?: RahmaCatalog.resolvedAvatarUrl(song)
+            if (miniThumb != null) {
+                AsyncImage(
+                    model = miniThumb,
+                    contentDescription = song.arabicTitle,
+                    contentScale = ContentScale.Crop,
+                    placeholder = painterResource(id = R.drawable.rahma_avatar),
+                    error = painterResource(id = R.drawable.rahma_avatar),
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                )
+            } else {
+                Image(
+                    painter = painterResource(id = R.drawable.rahma_avatar),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                )
+            }
 
             Spacer(modifier = Modifier.width(10.dp))
 

@@ -55,23 +55,33 @@ enum class LocalMediaType(val titleArabic: String) {
 enum class LocalMediaSortOption(val titleArabic: String) {
     DATE_DESC("الأحدث أولاً"),
     NAME_ASC("الاسم (أ-ي)"),
-    FOLDER("المجلد")
+    FOLDER("المجلد"),
+    SIZE_DESC("الحجم (الأكبر أولاً)")
 }
 
-enum class LinkSourceType(val titleArabic: String, val hostsSummary: String) {
-    YOUTUBE("يوتيوب", "youtube.com, youtu.be"),
-    INSTAGRAM("إنستغرام", "instagram.com"),
-    TIKTOK("تيك توك", "tiktok.com, vm.tiktok.com"),
-    FACEBOOK("فيسبوك", "facebook.com, fb.watch, fb.com"),
-    WHATSAPP("واتساب", "whatsapp.com, wa.me"),
-    TELEGRAM("تيليجرام", "t.me, telegram.me"),
-    SPOTIFY("سبوتيفاي", "spotify.com, open.spotify.com"),
-    APPLE_MUSIC("أبل ميوزك", "music.apple.com"),
-    SOUNDCLOUD("ساوند كلاود", "soundcloud.com"),
-    GOOGLE_NEWS("أخبار جوجل", "news.google.com"),
-    GOOGLE_SEARCH("بحث جوجل", "google.com"),
-    GOOGLE_CHROME("جوجل كروم", "chrome.google.com, روابط الويب"),
-    OTHER("مواقع مخصصة / أخرى", "النطاقات المخصصة وروابط البث");
+enum class LocalMediaDisplayMode(val titleArabic: String) {
+    FILES("عرض كملفات فيديو/وسائط"),
+    FOLDERS("عرض كمجلدات")
+}
+
+enum class LinkSourceType(
+    val titleArabic: String,
+    val hostsSummary: String,
+    val defaultSourceUrl: String = ""
+) {
+    YOUTUBE("يوتيوب", "youtube.com, youtu.be", "https://www.youtube.com/@RahmaRiad"),
+    INSTAGRAM("إنستغرام", "instagram.com", "https://www.instagram.com/rahmariadh/"),
+    TIKTOK("تيك توك", "tiktok.com, vm.tiktok.com", "https://www.tiktok.com/@rahmariad?lang=ar"),
+    FACEBOOK("فيسبوك", "facebook.com, fb.watch, fb.com", "https://www.facebook.com/RahmaRiadOfficial"),
+    WHATSAPP("واتساب", "whatsapp.com, wa.me", "https://whatsapp.com"),
+    TELEGRAM("تيليجرام", "t.me, telegram.me", "https://t.me/RahmaRiad"),
+    SPOTIFY("سبوتيفاي", "spotify.com, open.spotify.com", "https://open.spotify.com/search/Rahma%20Riad"),
+    APPLE_MUSIC("أبل ميوزك", "music.apple.com", "https://music.apple.com/search?term=Rahma%20Riad"),
+    SOUNDCLOUD("ساوند كلاود", "soundcloud.com", "https://soundcloud.com/rahma-riad"),
+    GOOGLE_NEWS("أخبار جوجل", "news.google.com", "https://news.google.com/search?q=%D8%B1%D8%AD%D9%85%D8%A9+%D8%B1%D9%8A%D8%A7%D8%B6"),
+    GOOGLE_SEARCH("بحث جوجل", "google.com", "https://www.google.com/search?q=%D8%B1%D8%AD%D9%85%D8%A9+%D8%B1%D9%8A%D8%A7%D8%B6"),
+    GOOGLE_CHROME("جوجل كروم", "chrome.google.com, روابط الويب", "https://www.google.com"),
+    OTHER("مواقع مخصصة / أخرى", "النطاقات المخصصة وروابط البث", "");
 
     val key: String
         get() = name
@@ -80,21 +90,15 @@ enum class LinkSourceType(val titleArabic: String, val hostsSummary: String) {
         get() = hostsSummary
 
     companion object {
-        val twelvePlatforms: List<LinkSourceType>
+        val supportedPlatforms: List<LinkSourceType>
             get() = listOf(
                 YOUTUBE,
-                INSTAGRAM,
-                TIKTOK,
-                FACEBOOK,
-                WHATSAPP,
                 TELEGRAM,
-                SPOTIFY,
-                APPLE_MUSIC,
-                SOUNDCLOUD,
-                GOOGLE_NEWS,
-                GOOGLE_SEARCH,
-                GOOGLE_CHROME
+                INSTAGRAM
             )
+
+        val twelvePlatforms: List<LinkSourceType>
+            get() = supportedPlatforms
     }
 }
 
@@ -104,22 +108,17 @@ data class LinkSourceConfig(
     val autoPlay: Boolean = true,
     val allowDownload: Boolean = true,
     val targetCategory: SongCategory = SongCategory.IMPORTED,
-    val mediaType: LocalMediaType = LocalMediaType.ALL
-)
+    val mediaType: LocalMediaType = LocalMediaType.ALL,
+    val customUrl: String = ""
+) {
+    fun effectiveUrl(type: LinkSourceType): String =
+        customUrl.trim().ifBlank { type.defaultSourceUrl }
+}
 
 fun defaultLinkSourceConfigs(): Map<LinkSourceType, LinkSourceConfig> = mapOf(
     LinkSourceType.YOUTUBE to LinkSourceConfig(enabled = true, quality = PreferredQuality.HIGH, autoPlay = true, allowDownload = true, targetCategory = SongCategory.LATEST, mediaType = LocalMediaType.VIDEO),
-    LinkSourceType.INSTAGRAM to LinkSourceConfig(enabled = true, quality = PreferredQuality.HIGH, autoPlay = true, allowDownload = true, targetCategory = SongCategory.REELS, mediaType = LocalMediaType.VIDEO),
-    LinkSourceType.TIKTOK to LinkSourceConfig(enabled = true, quality = PreferredQuality.HIGH, autoPlay = true, allowDownload = true, targetCategory = SongCategory.REELS, mediaType = LocalMediaType.VIDEO),
-    LinkSourceType.FACEBOOK to LinkSourceConfig(enabled = true, quality = PreferredQuality.MEDIUM, autoPlay = true, allowDownload = true, targetCategory = SongCategory.MUSIC_VIDEO, mediaType = LocalMediaType.VIDEO),
-    LinkSourceType.WHATSAPP to LinkSourceConfig(enabled = true, quality = PreferredQuality.MEDIUM, autoPlay = true, allowDownload = true, targetCategory = SongCategory.IMPORTED, mediaType = LocalMediaType.ALL),
     LinkSourceType.TELEGRAM to LinkSourceConfig(enabled = true, quality = PreferredQuality.HIGH, autoPlay = true, allowDownload = true, targetCategory = SongCategory.IMPORTED, mediaType = LocalMediaType.ALL),
-    LinkSourceType.SPOTIFY to LinkSourceConfig(enabled = true, quality = PreferredQuality.HIGH, autoPlay = true, allowDownload = false, targetCategory = SongCategory.FEATURED, mediaType = LocalMediaType.AUDIO),
-    LinkSourceType.APPLE_MUSIC to LinkSourceConfig(enabled = true, quality = PreferredQuality.HIGH, autoPlay = true, allowDownload = false, targetCategory = SongCategory.FEATURED, mediaType = LocalMediaType.AUDIO),
-    LinkSourceType.SOUNDCLOUD to LinkSourceConfig(enabled = true, quality = PreferredQuality.MEDIUM, autoPlay = true, allowDownload = true, targetCategory = SongCategory.LATEST, mediaType = LocalMediaType.AUDIO),
-    LinkSourceType.GOOGLE_NEWS to LinkSourceConfig(enabled = true, quality = PreferredQuality.AUTO, autoPlay = false, allowDownload = false, targetCategory = SongCategory.IMPORTED, mediaType = LocalMediaType.ALL),
-    LinkSourceType.GOOGLE_SEARCH to LinkSourceConfig(enabled = true, quality = PreferredQuality.AUTO, autoPlay = true, allowDownload = true, targetCategory = SongCategory.IMPORTED, mediaType = LocalMediaType.ALL),
-    LinkSourceType.GOOGLE_CHROME to LinkSourceConfig(enabled = true, quality = PreferredQuality.AUTO, autoPlay = false, allowDownload = true, targetCategory = SongCategory.IMPORTED, mediaType = LocalMediaType.ALL),
+    LinkSourceType.INSTAGRAM to LinkSourceConfig(enabled = true, quality = PreferredQuality.HIGH, autoPlay = true, allowDownload = true, targetCategory = SongCategory.REELS, mediaType = LocalMediaType.VIDEO),
     LinkSourceType.OTHER to LinkSourceConfig(enabled = true, quality = PreferredQuality.MEDIUM, autoPlay = true, allowDownload = true, targetCategory = SongCategory.IMPORTED, mediaType = LocalMediaType.ALL)
 )
 
@@ -147,11 +146,16 @@ data class AppSettings(
     val syncReleasesAutomatically: Boolean = true,
     val sleepTimerMinutes: Int = 0, // 0 means Off
     val isGridView: Boolean = false,
+    val isDownloadsGridView: Boolean = false,
     val hideCategoriesBar: Boolean = false,
     val hiddenCategories: Set<SongCategory> = emptySet(),
     val linkSources: Map<LinkSourceType, LinkSourceConfig> = defaultLinkSourceConfigs(),
     val customLinkDomains: List<String> = emptyList(),
-    val grantedLocalFolderUris: List<String> = emptyList()
+    val grantedLocalFolderUris: List<String> = emptyList(),
+    val showLocalMediaInHomeFeed: Boolean = true,
+    val localMediaDisplayMode: LocalMediaDisplayMode = LocalMediaDisplayMode.FILES,
+    val showReelsInHome: Boolean = true,
+    val showReelsCount: Boolean = true
 ) {
     val pushNotificationsEnabled: Boolean
         get() = newReleasesNotification
@@ -160,7 +164,7 @@ data class AppSettings(
         get() = configFor(LinkSourceType.OTHER)
 
     val allLinkSourcesEnabled: Boolean
-        get() = LinkSourceType.entries.all { linkSources[it]?.enabled != false }
+        get() = LinkSourceType.twelvePlatforms.all { linkSources[it]?.enabled != false }
 
     fun configFor(type: LinkSourceType): LinkSourceConfig =
         linkSources[type] ?: LinkSourceConfig()

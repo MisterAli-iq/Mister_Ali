@@ -98,6 +98,9 @@ interface AppDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun recordPlayedSong(recent: RecentPlayedEntity)
 
+    @Query("DELETE FROM recent_played WHERE songId = :songId")
+    suspend fun deleteRecentPlayed(songId: String)
+
     @Query("DELETE FROM recent_played")
     suspend fun clearRecentHistory()
 

@@ -84,6 +84,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.collectAsState
 import com.example.data.local.PlaylistEntity
+import com.example.data.local.RealMediaThumbnail
 import com.example.model.ReelComment
 import kotlinx.coroutines.flow.Flow
 import androidx.compose.material3.Tab
@@ -652,14 +653,29 @@ fun YouTubePlayer(
                                 .background(Color.Black),
                             contentAlignment = Alignment.Center
                         ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.rahma_avatar),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(80.dp)
-                                    .clip(CircleShape)
-                            )
+                            val vinylThumb = RahmaCatalog.resolvedThumbnailUrl(song)
+                                ?: RahmaCatalog.resolvedAvatarUrl(song)
+                            if (vinylThumb != null) {
+                                AsyncImage(
+                                    model = vinylThumb,
+                                    contentDescription = song.arabicTitle,
+                                    contentScale = ContentScale.Crop,
+                                    placeholder = painterResource(id = R.drawable.rahma_avatar),
+                                    error = painterResource(id = R.drawable.rahma_avatar),
+                                    modifier = Modifier
+                                        .size(80.dp)
+                                        .clip(CircleShape)
+                                )
+                            } else {
+                                Image(
+                                    painter = painterResource(id = R.drawable.rahma_avatar),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(80.dp)
+                                        .clip(CircleShape)
+                                )
+                            }
                         }
                     }
                 }
@@ -844,6 +860,8 @@ fun YouTubePlayer(
 
                     val isOfficialSong = RahmaCatalog.isOfficialRahmaChannel(song)
                     val realChannelDisplay = RahmaCatalog.displayChannelName(song)
+                    val playerAvatarUrl = RahmaCatalog.resolvedAvatarUrl(song)
+                    val sourceLabel = RahmaCatalog.displayMediaSourceLabel(song)
                     val resolvedSourceLink = song.externalUrl?.takeIf { it.isNotBlank() }
                         ?: if (song.youtubeVideoId.isNotBlank()) "https://www.youtube.com/watch?v=${song.youtubeVideoId}" else null
 
@@ -851,15 +869,27 @@ fun YouTubePlayer(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.rahma_avatar),
-                            contentDescription = realChannelDisplay,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .border(1.dp, YouTubeGold.copy(alpha = 0.6f), CircleShape)
-                        )
+                        val headerAvatarModifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .border(1.dp, YouTubeGold.copy(alpha = 0.6f), CircleShape)
+                        if (playerAvatarUrl != null) {
+                            AsyncImage(
+                                model = playerAvatarUrl,
+                                contentDescription = realChannelDisplay,
+                                contentScale = ContentScale.Crop,
+                                placeholder = painterResource(id = R.drawable.rahma_avatar),
+                                error = painterResource(id = R.drawable.rahma_avatar),
+                                modifier = headerAvatarModifier
+                            )
+                        } else {
+                            Image(
+                                painter = painterResource(id = R.drawable.rahma_avatar),
+                                contentDescription = realChannelDisplay,
+                                contentScale = ContentScale.Crop,
+                                modifier = headerAvatarModifier
+                            )
+                        }
                         Spacer(modifier = Modifier.width(8.dp))
                         if (isOfficialSong) {
                             Icon(
@@ -873,8 +903,14 @@ fun YouTubePlayer(
                         val metaParts = listOfNotNull(
                             realChannelDisplay,
                             song.channelHandle.takeIf { it.isNotBlank() && !realChannelDisplay.contains(it, ignoreCase = true) },
-                            song.publishDate.takeIf { it.isNotBlank() },
-                            song.viewsCount.takeIf { it.isNotBlank() && it != song.sourcePlatform && it != realChannelDisplay }
+                            song.viewsCount.takeIf {
+                                !RahmaCatalog.isGenericPlaceholderStat(it, realChannelDisplay, sourceLabel) &&
+                                    !it.equals(song.sourcePlatform, ignoreCase = true)
+                            },
+                            song.publishDate.takeIf {
+                                !RahmaCatalog.isGenericPlaceholderStat(it, realChannelDisplay, sourceLabel) &&
+                                    !it.equals(song.sourcePlatform, ignoreCase = true)
+                            }
                         ).distinct()
 
                         Text(
@@ -1688,37 +1724,29 @@ ${song.lyrics}
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(Color(0xFF222222))
                             ) {
-                                if (!nextSong.thumbnailUrl.isNullOrBlank()) {
-                                    AsyncImage(
-                                        model = nextSong.thumbnailUrl,
-                                        contentDescription = nextSong.arabicTitle,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize(),
-                                        error = painterResource(id = R.drawable.rahma_hero_banner)
-                                    )
-                                } else {
-                                    Image(
-                                        painter = painterResource(id = R.drawable.rahma_hero_banner),
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize(),
-                                        alpha = 0.6f
-                                    )
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .padding(3.dp)
-                                        .clip(RoundedCornerShape(3.dp))
-                                        .background(Color(0xDD000000))
-                                        .padding(horizontal = 4.dp, vertical = 1.dp)
-                                ) {
-                                    Text(
-                                        text = nextSong.durationFormatted,
-                                        color = Color.White,
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                RealMediaThumbnail(
+                                    uriString = nextSong.thumbnailUrl ?: nextSong.externalUrl,
+                                    youtubeVideoId = nextSong.youtubeVideoId,
+                                    mediaType = nextSong.mediaType,
+                                    contentDescription = nextSong.arabicTitle,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                if (nextSong.durationFormatted.isNotBlank()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(3.dp)
+                                            .clip(RoundedCornerShape(3.dp))
+                                            .background(Color(0xDD000000))
+                                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                                    ) {
+                                        Text(
+                                            text = nextSong.durationFormatted,
+                                            color = Color.White,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                 }
                             }
 
@@ -1733,15 +1761,8 @@ ${song.lyrics}
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                val nextChannel = RahmaCatalog.displayChannelName(nextSong)
                                 Text(
-                                    text = buildString {
-                                        append(nextChannel)
-                                        if (nextSong.viewsCount.isNotBlank() && nextSong.viewsCount != nextChannel) {
-                                            append(" • ")
-                                            append(nextSong.viewsCount)
-                                        }
-                                    },
+                                    text = RahmaCatalog.formatVideoSubtitle(nextSong, includeHandle = false),
                                     color = if (RahmaCatalog.isOfficialRahmaChannel(nextSong)) YouTubeGold else YouTubeTextSecondary,
                                     fontSize = 11.sp,
                                     maxLines = 1,
@@ -1764,19 +1785,33 @@ ${song.lyrics}
                                 .padding(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.rahma_avatar),
-                                contentDescription = "قناة رحمة رياض",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(CircleShape)
-                            )
+                            val cardChannelTitle = RahmaCatalog.displayChannelName(song)
+                            val infoAvatarUrl = RahmaCatalog.resolvedAvatarUrl(song)
+                            if (infoAvatarUrl != null) {
+                                AsyncImage(
+                                    model = infoAvatarUrl,
+                                    contentDescription = cardChannelTitle,
+                                    contentScale = ContentScale.Crop,
+                                    placeholder = painterResource(id = R.drawable.rahma_avatar),
+                                    error = painterResource(id = R.drawable.rahma_avatar),
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                )
+                            } else {
+                                Image(
+                                    painter = painterResource(id = R.drawable.rahma_avatar),
+                                    contentDescription = cardChannelTitle,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                )
+                            }
 
                             Spacer(modifier = Modifier.width(10.dp))
 
                             val isOfficialChannelCard = RahmaCatalog.isOfficialRahmaChannel(song)
-                            val cardChannelTitle = RahmaCatalog.displayChannelName(song)
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(

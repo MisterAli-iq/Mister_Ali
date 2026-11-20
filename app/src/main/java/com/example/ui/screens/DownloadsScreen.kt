@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -8,8 +9,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -17,26 +20,38 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.Surface
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -72,12 +87,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.RahmaCatalog
 import com.example.data.local.LocalFileEntity
 import com.example.data.local.PlaylistEntity
 import com.example.data.local.PlaylistItemEntity
+import com.example.data.local.RealMediaThumbnail
 import com.example.model.DownloadType
 import com.example.model.DownloadedMedia
+import com.example.model.RecentPlayedItem
 import com.example.model.Song
 import com.example.model.SongCategory
 import com.example.ui.theme.DarkChipBg
@@ -87,8 +106,13 @@ import com.example.ui.theme.YouTubeRed
 import com.example.ui.theme.YouTubeSurface
 import com.example.ui.theme.YouTubeTextPrimary
 import com.example.ui.theme.YouTubeTextSecondary
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 import android.net.Uri
+import com.example.data.local.RealMediaThumbnail
+import com.example.model.LocalMediaDisplayMode
 import com.example.ui.components.LocalMediaHub
 
 @Composable
@@ -101,8 +125,9 @@ fun DownloadsScreen(
     onSelectTopTab: (Int) -> Unit = {},
     playlists: List<PlaylistEntity> = emptyList(),
     playlistItems: List<PlaylistItemEntity> = emptyList(),
-    recentPlayed: List<Song> = emptyList(),
+    recentPlayed: List<RecentPlayedItem> = emptyList(),
     showLocalFiles: Boolean = true,
+    customLinkDomains: List<String> = emptyList(),
     downloadsStorageSizeFormatted: String = "0 MB",
     downloadStorageLocationTitle: String = "داخل التطبيق + مجلدات الهاتف",
     onOpenDownloadSettings: () -> Unit = {},
@@ -118,9 +143,15 @@ fun DownloadsScreen(
     onDeletePlaylist: (String) -> Unit = {},
     onRemoveSongFromPlaylist: (String, String) -> Unit = { _, _ -> },
     onPlayPlaylist: (String) -> Unit = {},
+    onDeleteRecentHistoryItem: (String) -> Unit = {},
     onClearRecentHistory: () -> Unit = {},
     onImportLocalFiles: () -> Unit = {},
     onScanDeviceMedia: (Boolean) -> Unit = {},
+    onComprehensiveScan: () -> Unit = {},
+    localMediaDisplayMode: LocalMediaDisplayMode = LocalMediaDisplayMode.FILES,
+    onSetLocalMediaDisplayMode: (LocalMediaDisplayMode) -> Unit = {},
+    isDownloadsGridView: Boolean = false,
+    onToggleDownloadsGridView: () -> Unit = {},
     onGoToHome: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -134,9 +165,9 @@ fun DownloadsScreen(
 
     val topTabs = remember(downloads.size, playlists.size, recentPlayed.size, localFiles.size, showLocalFiles) {
         buildList {
+            add("سجل الاستماع (${recentPlayed.size})")
             add("التنزيلات (${downloads.size})")
             add("قوائم التشغيل (${playlists.size})")
-            add("سجل الاستماع (${recentPlayed.size})")
             if (showLocalFiles) {
                 add("الوسائط المحلية (${localFiles.size})")
             }
@@ -149,15 +180,18 @@ fun DownloadsScreen(
             .background(customTheme.background)
             .padding(horizontal = 14.dp)
     ) {
-        // Top Header
+        // Top Header with Settings Button at the top of Library
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 12.dp),
+                .padding(vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.QueueMusic,
                     contentDescription = null,
@@ -165,30 +199,57 @@ fun DownloadsScreen(
                     modifier = Modifier.size(24.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "المكتبة والمحتوى الخاص",
-                    color = customTheme.textPrimary,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "المكتبة والمحتوى الخاص",
+                        color = customTheme.textPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "✪Mister Ali",
+                        color = YouTubeGold,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
 
-            Box(
+            Spacer(modifier = Modifier.width(8.dp))
+
+            Surface(
+                onClick = onOpenDownloadSettings,
+                shape = RoundedCornerShape(20.dp),
+                color = customTheme.surfaceVariant,
+                border = BorderStroke(1.dp, YouTubeGold.copy(alpha = 0.7f)),
                 modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color(0xFF1B5E20))
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("library_settings_button")
             ) {
-                Text(
-                    text = "✪Mister Ali",
-                    color = YouTubeGold,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = "الإعدادات",
+                        tint = YouTubeGold,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "الإعدادات",
+                        color = customTheme.textPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
 
-        // Top Navigation Tabs: Downloads | Playlists | Recent 20 | Local
+        // Top Navigation Tabs: Recent 20 | Downloads | Playlists | Local
         TabRow(
             selectedTabIndex = selectedTopTab.coerceAtMost(topTabs.size - 1),
             containerColor = customTheme.background,
@@ -206,12 +267,15 @@ fun DownloadsScreen(
                 Tab(
                     selected = selectedTopTab == index,
                     onClick = { onSelectTopTab(index) },
+                    modifier = Modifier.testTag("library_tab_$index"),
                     text = {
                         Text(
                             text = title,
                             color = if (selectedTopTab == index) customTheme.textPrimary else customTheme.textSecondary,
                             fontSize = 11.sp,
-                            fontWeight = if (selectedTopTab == index) FontWeight.Bold else FontWeight.Normal
+                            fontWeight = if (selectedTopTab == index) FontWeight.Bold else FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 )
@@ -222,8 +286,8 @@ fun DownloadsScreen(
 
         // TAB CONTENT
         when (selectedTopTab) {
-            // TAB 0: DOWNLOADS
-            0 -> {
+            // TAB 1: DOWNLOADS
+            1 -> {
                 // Storage & Download Settings Summary Strip
                 Card(
                     modifier = Modifier
@@ -272,28 +336,71 @@ fun DownloadsScreen(
                     }
                 }
 
-                // Sub-filter chips: All, Videos, Audios
+                // Sub-filter chips + Grid/List View Toggle
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    val subFilters = listOf("الكل", "فيديوهات (MP4)", "صوتيات (MP3/M4A)")
-                    subFilters.forEachIndexed { idx, filterName ->
-                        val isSelected = downloadFilterIndex == idx
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(if (isSelected) YouTubeRed else DarkChipBg)
-                                .clickable { downloadFilterIndex = idx }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val subFilters = listOf("الكل", "فيديوهات (MP4)", "صوتيات (MP3/M4A)")
+                        subFilters.forEachIndexed { idx, filterName ->
+                            val isSelected = downloadFilterIndex == idx
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(if (isSelected) YouTubeRed else DarkChipBg)
+                                    .clickable { downloadFilterIndex = idx }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = filterName,
+                                    color = if (isSelected) Color.White else customTheme.textSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(6.dp))
+
+                    Surface(
+                        onClick = onToggleDownloadsGridView,
+                        shape = RoundedCornerShape(14.dp),
+                        color = customTheme.surfaceVariant,
+                        border = BorderStroke(0.8.dp, YouTubeGold.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 40.dp)
+                            .testTag("downloads_view_mode_toggle")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
+                            Icon(
+                                imageVector = if (isDownloadsGridView) {
+                                    Icons.AutoMirrored.Filled.ViewList
+                                } else {
+                                    Icons.Default.GridView
+                                },
+                                contentDescription = if (isDownloadsGridView) "عرض القائمة" else "عرض الشبكة",
+                                tint = YouTubeGold,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = filterName,
-                                color = if (isSelected) Color.White else customTheme.textSecondary,
+                                text = if (isDownloadsGridView) "القائمة" else "الشبكة",
+                                color = customTheme.textPrimary,
                                 fontSize = 11.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }
@@ -345,9 +452,128 @@ fun DownloadsScreen(
                             }
                         }
                     }
+                } else if (isDownloadsGridView) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(2),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(bottom = 16.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("downloads_grid")
+                    ) {
+                        gridItems(filteredDownloads, key = { it.id }) { item ->
+                            val song = allSongs.find { it.id == item.songId } ?: Song(
+                                id = item.songId,
+                                title = item.title,
+                                arabicTitle = item.title,
+                                category = SongCategory.ALL,
+                                durationFormatted = item.durationFormatted,
+                                viewsCount = "ملف منزّل",
+                                sourcePlatform = "أوفلاين",
+                                externalUrl = "file://${item.localFilePath}",
+                                resolvedStreamUrl = "file://${item.localFilePath}"
+                            )
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onPlayOffline(song) }
+                                    .testTag("download_grid_card_${item.id}"),
+                                colors = CardDefaults.cardColors(containerColor = customTheme.surface),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Column {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(100.dp)
+                                            .background(Color.Black),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        RealMediaThumbnail(
+                                            uriString = song.externalUrl ?: "file://${item.localFilePath}",
+                                            localFilePath = item.localFilePath,
+                                            youtubeVideoId = song.youtubeVideoId,
+                                            mediaType = if (item.downloadType == DownloadType.FULL_VIDEO) "VIDEO" else "AUDIO",
+                                            contentDescription = item.title,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(Color(0x33000000)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = if (item.downloadType == DownloadType.FULL_VIDEO) Icons.Default.Videocam else Icons.Default.MusicNote,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(26.dp)
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .padding(4.dp)
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(Color(0xCC000000))
+                                                .padding(horizontal = 5.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = item.fileSizeFormatted,
+                                                color = YouTubeGold,
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                    Column(modifier = Modifier.padding(8.dp)) {
+                                        Text(
+                                            text = item.title,
+                                            color = customTheme.textPrimary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            lineHeight = 15.sp
+                                        )
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = item.downloadType.titleArabic,
+                                                color = YouTubeGold,
+                                                fontSize = 10.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            IconButton(
+                                                onClick = { onDeleteDownload(item) },
+                                                modifier = Modifier.size(28.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Delete,
+                                                    contentDescription = "حذف",
+                                                    tint = customTheme.textSecondary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        item(span = { GridItemSpan(2) }) { Spacer(modifier = Modifier.height(90.dp)) }
+                    }
                 } else {
                     LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("downloads_list"),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(filteredDownloads, key = { it.id }) { item ->
@@ -365,7 +591,8 @@ fun DownloadsScreen(
                             Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onPlayOffline(song) },
+                                    .clickable { onPlayOffline(song) }
+                                    .testTag("download_list_card_${item.id}"),
                                 colors = CardDefaults.cardColors(containerColor = customTheme.surface),
                                 shape = RoundedCornerShape(10.dp)
                             ) {
@@ -382,10 +609,12 @@ fun DownloadsScreen(
                                             .background(Color.Black),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Image(
-                                            painter = painterResource(id = R.drawable.rahma_hero_banner),
-                                            contentDescription = null,
-                                            contentScale = ContentScale.Crop,
+                                        RealMediaThumbnail(
+                                            uriString = song.externalUrl ?: "file://${item.localFilePath}",
+                                            localFilePath = item.localFilePath,
+                                            youtubeVideoId = song.youtubeVideoId,
+                                            mediaType = if (item.downloadType == DownloadType.FULL_VIDEO) "VIDEO" else "AUDIO",
+                                            contentDescription = item.title,
                                             modifier = Modifier.fillMaxSize()
                                         )
                                         Box(
@@ -422,7 +651,7 @@ fun DownloadsScreen(
                                         )
                                     }
 
-                                    IconButton(onClick = { if (song != null) onPlayOffline(song) }) {
+                                    IconButton(onClick = { onPlayOffline(song) }) {
                                         Icon(
                                             imageVector = Icons.Default.PlayArrow,
                                             contentDescription = "تشغيل أوفلاين",
@@ -447,8 +676,8 @@ fun DownloadsScreen(
                 }
             }
 
-            // TAB 1: CUSTOM PLAYLISTS (قوائم التشغيل)
-            1 -> {
+            // TAB 2: CUSTOM PLAYLISTS (قوائم التشغيل)
+            2 -> {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -702,8 +931,8 @@ fun DownloadsScreen(
                 }
             }
 
-            // TAB 2: RECENT PLAYED (سجل الاستماع - آخر 20 أغنية)
-            2 -> {
+            // TAB 0: RECENT PLAYED (سجل الاستماع الفوري - آخر 20 عملاً)
+            0 -> {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -712,10 +941,15 @@ fun DownloadsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(imageVector = Icons.Default.History, contentDescription = null, tint = YouTubeGold, modifier = Modifier.size(18.dp))
+                        Icon(
+                            imageVector = Icons.Default.History,
+                            contentDescription = null,
+                            tint = YouTubeGold,
+                            modifier = Modifier.size(18.dp)
+                        )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "آخر ${recentPlayed.size} أعمال تم تشغيلها",
+                            text = "سجل الاستماع (${recentPlayed.size})",
                             color = customTheme.textPrimary,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold
@@ -723,11 +957,24 @@ fun DownloadsScreen(
                     }
 
                     if (recentPlayed.isNotEmpty()) {
-                        IconButton(onClick = onClearRecentHistory) {
+                        TextButton(
+                            onClick = onClearRecentHistory,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("history_clear_all_button")
+                        ) {
                             Icon(
                                 imageVector = Icons.Default.DeleteSweep,
                                 contentDescription = "مسح السجل",
-                                tint = customTheme.textSecondary
+                                tint = YouTubeRed,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "مسح الكل",
+                                color = YouTubeRed,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }
@@ -756,7 +1003,7 @@ fun DownloadsScreen(
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "سيتم حفظ وعرض آخر 20 أغنية أو فيديو تستمع إليها أو تشاهدها هنا تلقائياً لتصل إليها بنقرة واحدة!",
+                                text = "سيتم حفظ وعرض آخر 20 عملاً تستمع إليها أو تشاهدها هنا تلقائياً مع وقت التشغيل واسم الناشر لتصل إليها بنقرة واحدة!",
                                 color = customTheme.textSecondary,
                                 fontSize = 12.sp,
                                 textAlign = TextAlign.Center
@@ -765,21 +1012,31 @@ fun DownloadsScreen(
                     }
                 } else {
                     LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("listening_history_list"),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        itemsIndexed(recentPlayed, key = { index, song -> "${song.id}_$index" }) { index, song ->
+                        itemsIndexed(recentPlayed, key = { index, item -> "${item.song.id}_$index" }) { index, item ->
+                            val song = item.song
+                            val resolvedThumb = RahmaCatalog.resolvedThumbnailUrl(song)
+                            val publisherName = RahmaCatalog.displayChannelName(song)
+                            val isOfficial = RahmaCatalog.isOfficialRahmaChannel(song)
+                            val sourceLabel = RahmaCatalog.displayMediaSourceLabel(song, customLinkDomains)
+                            val playedTimeText = formatPlayedAtArabic(item.playedAt)
+
                             Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onPlaySong(song) },
+                                    .clickable { onPlaySong(song) }
+                                    .testTag("history_item_card_${song.id}"),
                                 colors = CardDefaults.cardColors(containerColor = customTheme.surface),
-                                shape = RoundedCornerShape(10.dp)
+                                shape = RoundedCornerShape(12.dp)
                             ) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(10.dp),
+                                        .padding(horizontal = 10.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     // Rank index badge
@@ -798,21 +1055,40 @@ fun DownloadsScreen(
                                         )
                                     }
 
-                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
 
-                                    // Thumbnail
+                                    // Real Thumbnail
                                     Box(
                                         modifier = Modifier
-                                            .size(64.dp, 44.dp)
-                                            .clip(RoundedCornerShape(6.dp))
+                                            .size(84.dp, 54.dp)
+                                            .clip(RoundedCornerShape(8.dp))
                                             .background(Color.Black)
+                                            .testTag("history_thumb_${song.id}")
                                     ) {
-                                        Image(
-                                            painter = painterResource(id = R.drawable.rahma_hero_banner),
-                                            contentDescription = null,
-                                            contentScale = ContentScale.Crop,
+                                        RealMediaThumbnail(
+                                            uriString = song.thumbnailUrl ?: song.externalUrl,
+                                            localFilePath = song.localFilePath,
+                                            contentDescription = song.arabicTitle,
+                                            youtubeVideoId = song.youtubeVideoId,
                                             modifier = Modifier.fillMaxSize()
                                         )
+                                        if (song.durationFormatted.isNotBlank()) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomEnd)
+                                                    .padding(3.dp)
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .background(Color(0xCC000000))
+                                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                                            ) {
+                                                Text(
+                                                    text = song.durationFormatted,
+                                                    color = Color.White,
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
                                     }
 
                                     Spacer(modifier = Modifier.width(10.dp))
@@ -823,26 +1099,66 @@ fun DownloadsScreen(
                                             color = customTheme.textPrimary,
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            lineHeight = 17.sp
                                         )
+                                        Spacer(modifier = Modifier.height(3.dp))
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            if (isOfficial) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Verified,
+                                                    contentDescription = "حساب رسمي",
+                                                    tint = Color(0xFF64B5F6),
+                                                    modifier = Modifier.size(12.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(3.dp))
+                                            }
+                                            Text(
+                                                text = publisherName,
+                                                color = if (isOfficial) YouTubeGold else customTheme.textSecondary,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                        }
                                         Spacer(modifier = Modifier.height(2.dp))
                                         Text(
-                                            text = "${song.category.displayName} • ${song.durationFormatted} • ${song.viewsCount}",
+                                            text = "المصدر: $sourceLabel • $playedTimeText",
                                             color = customTheme.textSecondary,
-                                            fontSize = 11.sp
+                                            fontSize = 10.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
 
                                     IconButton(
                                         onClick = { onPlaySong(song) },
-                                        modifier = Modifier.size(34.dp)
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("history_play_${song.id}")
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.PlayArrow,
-                                            contentDescription = "تشغيل",
+                                            contentDescription = "تشغيل ${song.arabicTitle}",
                                             tint = YouTubeRed,
                                             modifier = Modifier.size(24.dp)
+                                        )
+                                    }
+
+                                    IconButton(
+                                        onClick = { onDeleteRecentHistoryItem(song.id) },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("history_delete_${song.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.DeleteOutline,
+                                            contentDescription = "حذف ${song.arabicTitle} من سجل الاستماع",
+                                            tint = customTheme.textSecondary,
+                                            modifier = Modifier.size(20.dp)
                                         )
                                     }
                                 }
@@ -859,12 +1175,15 @@ fun DownloadsScreen(
                     localFiles = localFiles,
                     grantedFolderUris = grantedFolderUris,
                     customTheme = customTheme,
+                    displayMode = localMediaDisplayMode,
+                    onDisplayModeChange = onSetLocalMediaDisplayMode,
                     onGrantFolderUri = onGrantFolderUri,
                     onRemoveFolderUri = onRemoveFolderUri,
                     onImportPickedFiles = onImportPickedFiles,
                     onPlayMediaFile = onPlayLocalFile,
                     onDeleteLocalFile = onDeleteLocalFile,
-                    onRefreshScan = onScanDeviceMedia
+                    onRefreshScan = onScanDeviceMedia,
+                    onComprehensiveScan = onComprehensiveScan
                 )
             }
         }
@@ -938,5 +1257,20 @@ fun DownloadsScreen(
                 }
             )
         }
+    }
+}
+
+internal fun formatPlayedAtArabic(playedAtMillis: Long, nowMillis: Long = System.currentTimeMillis()): String {
+    if (playedAtMillis <= 0L) return "تم التشغيل سابقاً"
+    val diff = (nowMillis - playedAtMillis).coerceAtLeast(0L)
+    val minutes = diff / 60_000L
+    val hours = diff / 3_600_000L
+    val days = diff / 86_400_000L
+    return when {
+        minutes < 1L -> "الآن"
+        minutes < 60L -> "منذ $minutes د"
+        hours < 24L -> "منذ $hours س"
+        days < 7L -> "منذ $days ي"
+        else -> SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date(playedAtMillis))
     }
 }

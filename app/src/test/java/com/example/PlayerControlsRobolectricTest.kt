@@ -200,19 +200,37 @@ class PlayerControlsRobolectricTest {
     }
 
     @Test
-    fun safelyDestroyWebView_guardsAgainstDuplicateDestruction() {
+    fun safelyDestroyWebView_guardsAgainstDuplicateDestructionAndRenderProcessGone() {
         val destroyedFlag = java.util.concurrent.atomic.AtomicBoolean(false)
         com.example.ui.components.safelyDestroyWebView(null, destroyedFlag)
         assertFalse(destroyedFlag.get())
 
         val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val parent = android.widget.FrameLayout(context)
         val webView = android.webkit.WebView(context)
-        com.example.ui.components.safelyDestroyWebView(webView, destroyedFlag)
+        parent.addView(webView)
+        assertEquals(1, parent.childCount)
+
+        com.example.ui.components.safelyDestroyWebView(webView, destroyedFlag, fromRenderProcessGone = true)
         assertTrue(destroyedFlag.get())
+        assertEquals(0, parent.childCount)
 
         // Second call must safely no-op without throwing
         com.example.ui.components.safelyDestroyWebView(webView, destroyedFlag)
         assertTrue(destroyedFlag.get())
+    }
+
+    @Test
+    fun shouldBlockSnifferSubresource_blocksBloatButPreservesStreamsAndPages() {
+        assertTrue(com.example.ui.components.shouldBlockSnifferSubresource("https://example.com/banner.png"))
+        assertTrue(com.example.ui.components.shouldBlockSnifferSubresource("https://example.com/styles/app.css?v=2"))
+        assertTrue(com.example.ui.components.shouldBlockSnifferSubresource("https://googleads.g.doubleclick.net/pagead/id"))
+        assertTrue(com.example.ui.components.shouldBlockSnifferSubresource("https://www.youtube.com/youtubei/v1/log_event?alt=json"))
+
+        assertFalse(com.example.ui.components.shouldBlockSnifferSubresource("https://m.youtube.com/watch?v=abc123"))
+        assertFalse(com.example.ui.components.shouldBlockSnifferSubresource("https://cdn.example.com/video/clip.mp4"))
+        assertFalse(com.example.ui.components.shouldBlockSnifferSubresource("https://cdn.example.com/live/master.m3u8"))
+        assertFalse(com.example.ui.components.shouldBlockSnifferSubresource("https://rr1---sn.googlevideo.com/videoplayback?itag=18"))
     }
 
     @Test

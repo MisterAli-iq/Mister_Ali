@@ -173,9 +173,9 @@ fun AboutScreen(
                         .fillMaxWidth()
                         .height(180.dp)
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.img_rahma_instagram_concert),
-                        contentDescription = "رحمة رياض في الحفل",
+                    coil.compose.AsyncImage(
+                        model = "https://i.ytimg.com/vi/aCg31e1Vp8s/hqdefault.jpg",
+                        contentDescription = "رحمة رياض - الكوكب",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )

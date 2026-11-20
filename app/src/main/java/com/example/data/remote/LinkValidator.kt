@@ -453,7 +453,6 @@ object LinkValidator {
             detection.sourceType == LinkSourceType.GOOGLE_SEARCH ||
             detection.sourceType == LinkSourceType.GOOGLE_CHROME ||
             detection.sourceType == LinkSourceType.WHATSAPP ||
-            detection.sourceType == LinkSourceType.SPOTIFY ||
             detection.sourceType == LinkSourceType.APPLE_MUSIC ||
             lower.contains("news.google.com")
     }

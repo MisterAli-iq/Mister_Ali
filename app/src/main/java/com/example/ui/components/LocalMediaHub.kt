@@ -8,6 +8,8 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,27 +31,33 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.ManageSearch
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PermMedia
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Sort
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
@@ -58,6 +67,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -80,6 +90,8 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import coil.compose.AsyncImage
 import com.example.data.local.LocalFileEntity
 import com.example.data.local.LocalMediaScanner
+import com.example.data.local.RealMediaThumbnail
+import com.example.model.LocalMediaDisplayMode
 import com.example.model.LocalMediaSortOption
 import com.example.model.LocalMediaType
 import com.example.ui.theme.CustomThemePalette
@@ -97,26 +109,31 @@ fun LocalMediaHub(
     localFiles: List<LocalFileEntity>,
     grantedFolderUris: Set<String>,
     customTheme: CustomThemePalette,
+    displayMode: LocalMediaDisplayMode = LocalMediaDisplayMode.FILES,
+    onDisplayModeChange: (LocalMediaDisplayMode) -> Unit = {},
     onGrantFolderUri: (Uri) -> Unit,
     onRemoveFolderUri: (String) -> Unit,
     onImportPickedFiles: (List<LocalFileEntity>) -> Unit,
     onPlayMediaFile: (LocalFileEntity) -> Unit,
     onDeleteLocalFile: (String) -> Unit,
     onRefreshScan: (Boolean) -> Unit,
+    onComprehensiveScan: () -> Unit = { onRefreshScan(true) },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var searchQuery by remember { mutableStateOf("") }
     var selectedType by remember { mutableStateOf(LocalMediaType.ALL) }
     var selectedSort by remember { mutableStateOf(LocalMediaSortOption.DATE_DESC) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
     var previewImageItem by remember { mutableStateOf<LocalFileEntity?>(null) }
+    val expandedFolders = remember { mutableStateMapOf<String, Boolean>() }
 
-    // Auto-refresh whenever user returns to app after adding/editing files on device
+    // Auto-refresh when returning to app
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         onRefreshScan(true)
     }
 
-    // SAF Persistent Folder Grant (Play Policy Compliant)
+    // SAF Persistent Folder Grant
     val folderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri: Uri? ->
@@ -125,7 +142,7 @@ fun LocalMediaHub(
         }
     }
 
-    // Android Photo & Video Picker (Zero Permissions)
+    // Visual Media Picker
     val visualPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia()
     ) { uris: List<Uri> ->
@@ -135,7 +152,7 @@ fun LocalMediaHub(
         }
     }
 
-    // SAF Audio & Documents Picker
+    // Audio & Documents Picker
     val audioDocsPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris: List<Uri> ->
@@ -145,13 +162,19 @@ fun LocalMediaHub(
         }
     }
 
+    // Filter and Sort local media
     val filteredSortedFiles = remember(localFiles, searchQuery, selectedType, selectedSort) {
-        LocalMediaScanner.filterAndSortLocalMedia(
+        val baseFiltered = LocalMediaScanner.filterAndSortLocalMedia(
             items = localFiles,
             query = searchQuery,
             typeFilter = selectedType,
-            sortOption = selectedSort
+            sortOption = if (selectedSort == LocalMediaSortOption.SIZE_DESC) LocalMediaSortOption.DATE_DESC else selectedSort
         )
+        if (selectedSort == LocalMediaSortOption.SIZE_DESC) {
+            baseFiltered.sortedByDescending { it.sizeBytes }
+        } else {
+            baseFiltered
+        }
     }
 
     val counts = remember(localFiles) {
@@ -166,7 +189,7 @@ fun LocalMediaHub(
             .fillMaxSize()
             .testTag("local_media_hub")
     ) {
-        // First-time onboarding / SAF folder permission card
+        // TOP CONSOLIDATED HEADER (Clean, spacious, uncrowded)
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -202,118 +225,99 @@ fun LocalMediaHub(
                             )
                         }
                     }
-
-                    IconButton(
-                        onClick = { onRefreshScan(false) },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("refresh_local_media_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = "تحديث الوسائط المحلية",
-                            tint = YouTubeGold
-                        )
-                    }
                 }
 
-                if (grantedFolderUris.isEmpty()) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "لجلب جميع فيديوهاتك وصوتياتك وصورك تلقائياً وتحديثها عند إضافة أي ملف جديد، امنح صلاحية الوصول لمجلد الوسائط أو اختر من مختار النظام الآمن:",
-                        color = customTheme.textSecondary,
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp
-                    )
-                }
+                Spacer(modifier = Modifier.height(10.dp))
 
-                Spacer(modifier = Modifier.height(8.dp))
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                // The Two Primary Action Buttons:
+                // 1. Comprehensive Full Device Scan Button
+                // 2. Single Consolidated Settings Button
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Button(
-                        onClick = { folderPickerLauncher.launch(null) },
+                        onClick = onComprehensiveScan,
                         colors = ButtonDefaults.buttonColors(containerColor = YouTubeRed),
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.testTag("grant_local_folder_button")
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 44.dp)
+                            .testTag("full_device_scan_button")
                     ) {
-                        Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(
+                            imageVector = Icons.Default.ManageSearch,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (grantedFolderUris.isEmpty()) "منح صلاحية مجلد" else "+ مجلد إضافي",
+                            text = "فحص شامل للجهاز",
                             color = Color.White,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
 
-                    OutlinedButton(
-                        onClick = {
-                            visualPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                    Surface(
+                        onClick = { showSettingsDialog = true },
+                        shape = RoundedCornerShape(10.dp),
+                        color = customTheme.surfaceVariant,
+                        border = BorderStroke(1.dp, YouTubeGold.copy(alpha = 0.7f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 44.dp)
+                            .testTag("local_media_settings_button")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = null,
+                                tint = YouTubeGold,
+                                modifier = Modifier.size(18.dp)
                             )
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.testTag("pick_visual_media_button")
-                    ) {
-                        Icon(Icons.Default.Image, contentDescription = null, tint = YouTubeGold, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("صور وفيديو", color = customTheme.textPrimary, fontSize = 11.sp)
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            audioDocsPickerLauncher.launch(arrayOf("audio/*", "video/*", "image/*"))
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.testTag("pick_audio_docs_button")
-                    ) {
-                        Icon(Icons.Default.AudioFile, contentDescription = null, tint = YouTubeGold, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("صوتيات / ملفات", color = customTheme.textPrimary, fontSize = 11.sp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "إعدادات العرض والفرز",
+                                color = customTheme.textPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
 
-                if (grantedFolderUris.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        grantedFolderUris.forEach { uriStr ->
-                            val folderLabel = runCatching {
-                                val docId = DocumentsContract.getTreeDocumentId(Uri.parse(uriStr))
-                                docId.substringAfterLast(':').substringAfterLast('/').ifBlank { "مجلد وسائط" }
-                            }.getOrDefault("مجلد وسائط")
-
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(customTheme.surfaceVariant)
-                                    .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Default.FolderOpen, contentDescription = null, tint = YouTubeGold, modifier = Modifier.size(14.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(folderLabel, color = customTheme.textPrimary, fontSize = 10.sp)
-                                IconButton(
-                                    onClick = { onRemoveFolderUri(uriStr) },
-                                    modifier = Modifier.size(24.dp)
-                                ) {
-                                    Icon(Icons.Default.Close, contentDescription = "إزالة المجلد", tint = customTheme.textSecondary, modifier = Modifier.size(12.dp))
-                                }
-                            }
-                        }
+                // Small active settings summary strip
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "طريقة العرض: ${displayMode.titleArabic} • الفرز: ${selectedSort.titleArabic}",
+                        color = customTheme.textSecondary,
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (selectedType != LocalMediaType.ALL) {
+                        Text(
+                            text = "النوع: ${selectedType.titleArabic}",
+                            color = YouTubeGold,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }
         }
 
-        // Local Search Bar
+        // Search Bar
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
@@ -340,77 +344,11 @@ fun LocalMediaHub(
             ),
             modifier = Modifier
                 .fillMaxWidth()
+                .padding(bottom = 8.dp)
                 .testTag("local_media_search_input")
         )
 
-        Spacer(modifier = Modifier.height(8.dp))
-
-        // Filter by Type (All, Video, Audio, Image)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            LocalMediaType.entries.forEach { typeOpt ->
-                val isSelected = selectedType == typeOpt
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (isSelected) YouTubeRed else customTheme.surface)
-                        .clickable { selectedType = typeOpt }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                        .testTag("local_type_filter_${typeOpt.name.lowercase()}")
-                ) {
-                    Text(
-                        text = typeOpt.titleArabic,
-                        color = if (isSelected) Color.White else customTheme.textSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(6.dp))
-
-        // Sort Row (Date, Folder, Type)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Icon(Icons.Default.Sort, contentDescription = null, tint = YouTubeGold, modifier = Modifier.size(16.dp))
-            Text("ترتيب:", color = customTheme.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-            LocalMediaSortOption.entries.forEach { sortOpt ->
-                val isSelected = selectedSort == sortOpt
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (isSelected) YouTubeGold.copy(alpha = 0.2f) else Color.Transparent)
-                        .border(
-                            0.7.dp,
-                            if (isSelected) YouTubeGold else customTheme.border,
-                            RoundedCornerShape(14.dp)
-                        )
-                        .clickable { selectedSort = sortOpt }
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                        .testTag("local_sort_${sortOpt.name.lowercase()}")
-                ) {
-                    Text(
-                        text = sortOpt.titleArabic,
-                        color = if (isSelected) YouTubeGold else customTheme.textSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
+        // CONTENT: FOLDERS MODE OR FILES MODE
         if (filteredSortedFiles.isEmpty()) {
             Box(
                 modifier = Modifier
@@ -435,22 +373,140 @@ fun LocalMediaHub(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "اضغط على «منح صلاحية مجلد» أو اختر صوراً وفيديوهات وصوتيات لتصفحها وتشغيلها بدون إنترنت.",
+                        text = "اضغط على «فحص شامل للجهاز» أو «إعدادات العرض والفرز» لإضافة مجلدات والوصول لجميع ملفاتك بدون إنترنت.",
                         color = customTheme.textSecondary,
                         fontSize = 12.sp,
                         textAlign = TextAlign.Center
                     )
                 }
             }
-        } else {
+        } else if (displayMode == LocalMediaDisplayMode.FOLDERS) {
+            // FOLDERS VIEW MODE (Grouped by Folder)
+            val foldersGrouped = remember(filteredSortedFiles) {
+                filteredSortedFiles.groupBy { it.folderName }
+            }
+
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("local_media_folders_list"),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(foldersGrouped.keys.toList(), key = { it }) { folderName ->
+                    val folderItems = foldersGrouped[folderName] ?: emptyList()
+                    val isExpanded = expandedFolders[folderName] ?: false
+                    val vCount = folderItems.count { LocalMediaScanner.resolveEntityMediaType(it) == "VIDEO" }
+                    val aCount = folderItems.count { LocalMediaScanner.resolveEntityMediaType(it) == "AUDIO" }
+                    val iCount = folderItems.count { LocalMediaScanner.resolveEntityMediaType(it) == "IMAGE" }
+
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("folder_card_$folderName"),
+                        colors = CardDefaults.cardColors(containerColor = customTheme.surface),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        expandedFolders[folderName] = !isExpanded
+                                    },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(42.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(YouTubeGold.copy(alpha = 0.15f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Folder,
+                                            contentDescription = null,
+                                            tint = YouTubeGold,
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                    }
+
+                                    Spacer(modifier = Modifier.width(10.dp))
+
+                                    Column {
+                                        Text(
+                                            text = folderName,
+                                            color = customTheme.textPrimary,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        val parts = buildList {
+                                            if (vCount > 0) add("$vCount فيديو")
+                                            if (aCount > 0) add("$aCount صوت")
+                                            if (iCount > 0) add("$iCount صور")
+                                        }
+                                        Text(
+                                            text = parts.joinToString(" • ").ifBlank { "${folderItems.size} ملف" },
+                                            color = customTheme.textSecondary,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+
+                                IconButton(onClick = { expandedFolders[folderName] = !isExpanded }) {
+                                    Icon(
+                                        imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                        contentDescription = if (isExpanded) "طي" else "توسيع",
+                                        tint = YouTubeGold
+                                    )
+                                }
+                            }
+
+                            // EXPANDED FOLDER CONTENT
+                            AnimatedVisibility(visible = isExpanded) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    HorizontalDivider(
+                                        color = customTheme.border.copy(alpha = 0.5f),
+                                        modifier = Modifier.padding(bottom = 6.dp)
+                                    )
+                                    folderItems.forEach { file ->
+                                        LocalFileRowItem(
+                                            file = file,
+                                            customTheme = customTheme,
+                                            onPlay = { onPlayMediaFile(file) },
+                                            onDelete = { onDeleteLocalFile(file.id) },
+                                            onPreviewImage = { previewImageItem = file }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                item { Spacer(modifier = Modifier.height(90.dp)) }
+            }
+        } else {
+            // FLAT MEDIA FILES LIST MODE
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("local_media_files_list"),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 var lastFolderHeader: String? = null
                 items(filteredSortedFiles, key = { it.id }) { file ->
-                    val mediaType = LocalMediaScanner.resolveEntityMediaType(file)
-
                     if (selectedSort == LocalMediaSortOption.FOLDER && file.folderName != lastFolderHeader) {
                         lastFolderHeader = file.folderName
                         Row(
@@ -470,114 +526,269 @@ fun LocalMediaHub(
                         }
                     }
 
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                if (mediaType == "IMAGE") previewImageItem = file else onPlayMediaFile(file)
-                            },
-                        colors = CardDefaults.cardColors(containerColor = customTheme.surface),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(52.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(DarkChipBg),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (mediaType == "IMAGE" || mediaType == "VIDEO") {
-                                    AsyncImage(
-                                        model = file.uriString,
-                                        contentDescription = file.displayName,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                }
-                                if (mediaType != "IMAGE") {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .background(if (mediaType == "VIDEO") Color(0x55000000) else Color.Transparent),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = if (mediaType == "VIDEO") Icons.Default.Videocam else Icons.Default.MusicNote,
-                                            contentDescription = null,
-                                            tint = if (mediaType == "VIDEO") Color.White else YouTubeGold,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                    }
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.width(10.dp))
-
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = file.displayName,
-                                    color = customTheme.textPrimary,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                val dateFormatted = remember(file.dateModified, file.addedAt) {
-                                    val ts = maxOf(file.dateModified, file.addedAt)
-                                    SimpleDateFormat("yyyy/MM/dd", Locale.getDefault()).format(Date(ts))
-                                }
-                                val typeLabel = when (mediaType) {
-                                    "VIDEO" -> "فيديو"
-                                    "IMAGE" -> "صورة"
-                                    else -> "صوت"
-                                }
-                                Text(
-                                    text = "$typeLabel • ${file.folderName} • ${file.sizeFormatted} • $dateFormatted",
-                                    color = customTheme.textSecondary,
-                                    fontSize = 10.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-
-                            IconButton(
-                                onClick = {
-                                    if (mediaType == "IMAGE") previewImageItem = file else onPlayMediaFile(file)
-                                },
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (mediaType == "IMAGE") Icons.Default.Image else Icons.Default.PlayArrow,
-                                    contentDescription = if (mediaType == "IMAGE") "عرض الصورة" else "تشغيل",
-                                    tint = if (mediaType == "IMAGE") YouTubeGold else Color(0xFF4CAF50),
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-
-                            IconButton(
-                                onClick = { onDeleteLocalFile(file.id) },
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Delete,
-                                    contentDescription = "حذف من القائمة",
-                                    tint = customTheme.textSecondary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
+                    LocalFileRowItem(
+                        file = file,
+                        customTheme = customTheme,
+                        onPlay = { onPlayMediaFile(file) },
+                        onDelete = { onDeleteLocalFile(file.id) },
+                        onPreviewImage = { previewImageItem = file }
+                    )
                 }
                 item { Spacer(modifier = Modifier.height(90.dp)) }
             }
         }
+    }
+
+    // CONSOLIDATED SETTINGS DIALOG (Single unified modal for all settings)
+    if (showSettingsDialog) {
+        AlertDialog(
+            onDismissRequest = { showSettingsDialog = false },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(8.dp)
+                .testTag("local_media_settings_dialog"),
+            containerColor = customTheme.surface,
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Tune,
+                            contentDescription = null,
+                            tint = YouTubeGold,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "إعدادات الوسائط والمجلدات",
+                            color = customTheme.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    IconButton(onClick = { showSettingsDialog = false }) {
+                        Icon(Icons.Default.Close, contentDescription = "إغلاق", tint = customTheme.textSecondary)
+                    }
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    // 1. DISPLAY VIEW MODE (Files vs Folders)
+                    Text(
+                        text = "طريقة عرض الملفات:",
+                        color = YouTubeGold,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        LocalMediaDisplayMode.entries.forEach { mode ->
+                            val isSelected = displayMode == mode
+                            Surface(
+                                onClick = { onDisplayModeChange(mode) },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isSelected) YouTubeRed else customTheme.surfaceVariant,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 40.dp)
+                                    .testTag("display_mode_${mode.name.lowercase()}")
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(8.dp)) {
+                                    Text(
+                                        text = mode.titleArabic,
+                                        color = if (isSelected) Color.White else customTheme.textPrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = customTheme.border.copy(alpha = 0.4f))
+
+                    // 2. SORT OPTIONS
+                    Text(
+                        text = "ترتيب وفرز الوسائط:",
+                        color = YouTubeGold,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        LocalMediaSortOption.entries.forEach { sortOpt ->
+                            val isSelected = selectedSort == sortOpt
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (isSelected) YouTubeGold.copy(alpha = 0.25f) else customTheme.surfaceVariant)
+                                    .border(
+                                        width = 0.8.dp,
+                                        color = if (isSelected) YouTubeGold else customTheme.border,
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                                    .clickable { selectedSort = sortOpt }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .testTag("modal_sort_${sortOpt.name.lowercase()}")
+                            ) {
+                                Text(
+                                    text = sortOpt.titleArabic,
+                                    color = if (isSelected) YouTubeGold else customTheme.textPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = customTheme.border.copy(alpha = 0.4f))
+
+                    // 3. MEDIA TYPE FILTER
+                    Text(
+                        text = "تصفية نوع الوسائط:",
+                        color = YouTubeGold,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        LocalMediaType.entries.forEach { typeOpt ->
+                            val isSelected = selectedType == typeOpt
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isSelected) YouTubeRed else customTheme.surfaceVariant)
+                                    .clickable { selectedType = typeOpt }
+                                    .padding(vertical = 8.dp)
+                                    .testTag("modal_filter_${typeOpt.name.lowercase()}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = typeOpt.titleArabic,
+                                    color = if (isSelected) Color.White else customTheme.textPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = customTheme.border.copy(alpha = 0.4f))
+
+                    // 4. FOLDER MANAGEMENT & SAF ACCESS
+                    Text(
+                        text = "المجلدات المعروضة والوصول:",
+                        color = YouTubeGold,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                folderPickerLauncher.launch(null)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = YouTubeRed),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.testTag("grant_local_folder_button")
+                        ) {
+                            Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("+ منح صلاحية مجلد", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                visualPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                                )
+                            },
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Icon(Icons.Default.Image, contentDescription = null, tint = YouTubeGold, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("صور وفيديو", color = customTheme.textPrimary, fontSize = 11.sp)
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                audioDocsPickerLauncher.launch(arrayOf("audio/*", "video/*", "image/*"))
+                            },
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Icon(Icons.Default.AudioFile, contentDescription = null, tint = YouTubeGold, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("صوتيات / ملفات", color = customTheme.textPrimary, fontSize = 11.sp)
+                        }
+                    }
+
+                    if (grantedFolderUris.isNotEmpty()) {
+                        Text(
+                            text = "المجلدات الممنوحة حالياً (${grantedFolderUris.size}):",
+                            color = customTheme.textSecondary,
+                            fontSize = 11.sp
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            grantedFolderUris.forEach { uriStr ->
+                                val folderLabel = runCatching {
+                                    val docId = DocumentsContract.getTreeDocumentId(Uri.parse(uriStr))
+                                    docId.substringAfterLast(':').substringAfterLast('/').ifBlank { "مجلد وسائط" }
+                                }.getOrDefault("مجلد وسائط")
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(customTheme.surfaceVariant)
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                        Icon(Icons.Default.FolderOpen, contentDescription = null, tint = YouTubeGold, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(folderLabel, color = customTheme.textPrimary, fontSize = 11.sp)
+                                    }
+                                    IconButton(
+                                        onClick = { onRemoveFolderUri(uriStr) },
+                                        modifier = Modifier.size(24.dp)
+                                    ) {
+                                        Icon(Icons.Default.Close, contentDescription = "إزالة المجلد", tint = customTheme.textSecondary, modifier = Modifier.size(14.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { showSettingsDialog = false },
+                    colors = ButtonDefaults.buttonColors(containerColor = YouTubeRed),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text("تم وحفظ", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
     }
 
     // In-App Offline Image Viewer Dialog
@@ -643,6 +854,109 @@ fun LocalMediaHub(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocalFileRowItem(
+    file: LocalFileEntity,
+    customTheme: CustomThemePalette,
+    onPlay: () -> Unit,
+    onDelete: () -> Unit,
+    onPreviewImage: () -> Unit
+) {
+    val mediaType = LocalMediaScanner.resolveEntityMediaType(file)
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable {
+                if (mediaType == "IMAGE") onPreviewImage() else onPlay()
+            }
+            .testTag("local_file_card_${file.id}"),
+        colors = CardDefaults.cardColors(containerColor = customTheme.surface),
+        shape = RoundedCornerShape(10.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Authentic Real Thumbnail (Zero AI Generation)
+            Box(
+                modifier = Modifier
+                    .size(56.dp, 44.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(DarkChipBg),
+                contentAlignment = Alignment.Center
+            ) {
+                RealMediaThumbnail(
+                    uriString = file.uriString,
+                    localFilePath = null,
+                    youtubeVideoId = "",
+                    mediaType = mediaType,
+                    contentDescription = file.displayName,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            Spacer(modifier = Modifier.width(10.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = file.displayName,
+                    color = customTheme.textPrimary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                val dateFormatted = remember(file.dateModified, file.addedAt) {
+                    val ts = maxOf(file.dateModified, file.addedAt)
+                    SimpleDateFormat("yyyy/MM/dd", Locale.getDefault()).format(Date(ts))
+                }
+                val typeLabel = when (mediaType) {
+                    "VIDEO" -> "فيديو"
+                    "IMAGE" -> "صورة"
+                    else -> "صوت"
+                }
+                Text(
+                    text = "$typeLabel • ${file.folderName} • ${file.sizeFormatted} • $dateFormatted",
+                    color = customTheme.textSecondary,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            IconButton(
+                onClick = {
+                    if (mediaType == "IMAGE") onPreviewImage() else onPlay()
+                },
+                modifier = Modifier.size(44.dp)
+            ) {
+                Icon(
+                    imageVector = if (mediaType == "IMAGE") Icons.Default.Image else Icons.Default.PlayArrow,
+                    contentDescription = if (mediaType == "IMAGE") "عرض الصورة" else "تشغيل",
+                    tint = if (mediaType == "IMAGE") YouTubeGold else Color(0xFF4CAF50),
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier.size(44.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Delete,
+                    contentDescription = "حذف من القائمة",
+                    tint = customTheme.textSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
     }

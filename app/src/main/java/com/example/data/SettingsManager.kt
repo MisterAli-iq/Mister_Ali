@@ -8,6 +8,7 @@ import com.example.model.AppThemeMode
 import com.example.model.DownloadStorageLocation
 import com.example.model.LinkSourceConfig
 import com.example.model.LinkSourceType
+import com.example.model.LocalMediaDisplayMode
 import com.example.model.LocalMediaType
 import com.example.model.PreferredQuality
 import com.example.model.SongCategory
@@ -49,10 +50,15 @@ class SettingsManager(context: Context) {
         private const val KEY_AUTO_SYNC = "auto_sync_releases"
         private const val KEY_SLEEP_TIMER = "sleep_timer_minutes"
         private const val KEY_IS_GRID_VIEW = "is_grid_view"
+        private const val KEY_IS_DOWNLOADS_GRID_VIEW = "is_downloads_grid_view"
         private const val KEY_HIDE_CATEGORIES_BAR = "hide_categories_bar"
         private const val KEY_HIDDEN_CATEGORIES = "hidden_categories"
         private const val KEY_CUSTOM_LINK_DOMAINS = "custom_link_domains"
         private const val KEY_GRANTED_LOCAL_FOLDERS = "granted_local_folders"
+        private const val KEY_SHOW_LOCAL_IN_HOME = "show_local_media_in_home"
+        private const val KEY_LOCAL_MEDIA_DISPLAY_MODE = "local_media_display_mode"
+        private const val KEY_SHOW_REELS_IN_HOME = "show_reels_in_home"
+        private const val KEY_SHOW_REELS_COUNT = "show_reels_count"
         private const val KEY_CHANNEL_ID = "official_channel_id"
         private const val KEY_USER_NAME = "user_name"
         private const val KEY_USER_EMAIL = "user_email"
@@ -89,6 +95,9 @@ class SettingsManager(context: Context) {
             .filter { it != SongCategory.ALL }
             .toSet()
 
+        val displayModeStr = prefs.getString(KEY_LOCAL_MEDIA_DISPLAY_MODE, LocalMediaDisplayMode.FILES.name)
+        val displayMode = runCatching { LocalMediaDisplayMode.valueOf(displayModeStr ?: "") }.getOrDefault(LocalMediaDisplayMode.FILES)
+
         return AppSettings(
             themeMode = themeMode,
             accentColor = accentColor,
@@ -113,11 +122,16 @@ class SettingsManager(context: Context) {
             syncReleasesAutomatically = prefs.getBoolean(KEY_AUTO_SYNC, true),
             sleepTimerMinutes = prefs.getInt(KEY_SLEEP_TIMER, 0),
             isGridView = prefs.getBoolean(KEY_IS_GRID_VIEW, false),
+            isDownloadsGridView = prefs.getBoolean(KEY_IS_DOWNLOADS_GRID_VIEW, false),
             hideCategoriesBar = prefs.getBoolean(KEY_HIDE_CATEGORIES_BAR, false),
             hiddenCategories = hiddenCategories,
             linkSources = loadLinkSourceConfigs(),
             customLinkDomains = loadStringList(KEY_CUSTOM_LINK_DOMAINS),
-            grantedLocalFolderUris = loadStringList(KEY_GRANTED_LOCAL_FOLDERS)
+            grantedLocalFolderUris = loadStringList(KEY_GRANTED_LOCAL_FOLDERS),
+            showLocalMediaInHomeFeed = prefs.getBoolean(KEY_SHOW_LOCAL_IN_HOME, true),
+            localMediaDisplayMode = displayMode,
+            showReelsInHome = prefs.getBoolean(KEY_SHOW_REELS_IN_HOME, true),
+            showReelsCount = prefs.getBoolean(KEY_SHOW_REELS_COUNT, true)
         )
     }
 
@@ -131,13 +145,15 @@ class SettingsManager(context: Context) {
             val parsedCat = if (catName.isNullOrBlank()) def.targetCategory else SongCategory.fromStoredName(catName)
             val mediaName = prefs.getString("src_mediatype_${type.name}", def.mediaType.name)
             val parsedMedia = runCatching { LocalMediaType.valueOf(mediaName ?: "") }.getOrDefault(def.mediaType)
+            val savedUrl = prefs.getString("src_url_${type.name}", def.customUrl) ?: def.customUrl
             LinkSourceConfig(
                 enabled = prefs.getBoolean("src_enabled_${type.name}", def.enabled),
                 quality = parsedQ,
                 autoPlay = prefs.getBoolean("src_autoplay_${type.name}", def.autoPlay),
                 allowDownload = prefs.getBoolean("src_download_${type.name}", def.allowDownload),
                 targetCategory = parsedCat,
-                mediaType = parsedMedia
+                mediaType = parsedMedia,
+                customUrl = savedUrl
             )
         }
     }
@@ -177,6 +193,7 @@ class SettingsManager(context: Context) {
             .putBoolean(KEY_AUTO_SYNC, newSettings.syncReleasesAutomatically)
             .putInt(KEY_SLEEP_TIMER, newSettings.sleepTimerMinutes)
             .putBoolean(KEY_IS_GRID_VIEW, newSettings.isGridView)
+            .putBoolean(KEY_IS_DOWNLOADS_GRID_VIEW, newSettings.isDownloadsGridView)
             .putBoolean(KEY_HIDE_CATEGORIES_BAR, newSettings.hideCategoriesBar)
             .putString(
                 KEY_HIDDEN_CATEGORIES,
@@ -184,6 +201,10 @@ class SettingsManager(context: Context) {
             )
             .putString(KEY_CUSTOM_LINK_DOMAINS, newSettings.customLinkDomains.distinct().joinToString("|"))
             .putString(KEY_GRANTED_LOCAL_FOLDERS, newSettings.grantedLocalFolderUris.distinct().joinToString("|"))
+            .putBoolean(KEY_SHOW_LOCAL_IN_HOME, newSettings.showLocalMediaInHomeFeed)
+            .putString(KEY_LOCAL_MEDIA_DISPLAY_MODE, newSettings.localMediaDisplayMode.name)
+            .putBoolean(KEY_SHOW_REELS_IN_HOME, newSettings.showReelsInHome)
+            .putBoolean(KEY_SHOW_REELS_COUNT, newSettings.showReelsCount)
 
         LinkSourceType.entries.forEach { type ->
             val cfg = newSettings.configFor(type)
@@ -194,6 +215,7 @@ class SettingsManager(context: Context) {
                 .putBoolean("src_download_${type.name}", cfg.allowDownload)
                 .putString("src_category_${type.name}", cfg.targetCategory.name)
                 .putString("src_mediatype_${type.name}", cfg.mediaType.name)
+                .putString("src_url_${type.name}", cfg.customUrl)
         }
         editor.apply()
         _settings.value = newSettings
@@ -208,6 +230,11 @@ class SettingsManager(context: Context) {
     fun updateGridView(isGrid: Boolean) {
         prefs.edit().putBoolean(KEY_IS_GRID_VIEW, isGrid).apply()
         _settings.value = _settings.value.copy(isGridView = isGrid)
+    }
+
+    fun updateDownloadsGridView(isGrid: Boolean) {
+        prefs.edit().putBoolean(KEY_IS_DOWNLOADS_GRID_VIEW, isGrid).apply()
+        _settings.value = _settings.value.copy(isDownloadsGridView = isGrid)
     }
 
     fun updateHideCategoriesBar(hide: Boolean) {
@@ -232,10 +259,11 @@ class SettingsManager(context: Context) {
     }
 
     fun setAllLinkSourcesEnabled(enabled: Boolean) {
-        val updatedMap = LinkSourceType.entries.associateWith { type ->
+        val updatedMap = _settings.value.linkSources.toMutableMap()
+        LinkSourceType.twelvePlatforms.forEach { type ->
             val cfg = _settings.value.configFor(type).copy(enabled = enabled)
             persistLinkSourceConfig(type, cfg)
-            cfg
+            updatedMap[type] = cfg
         }
         _settings.value = _settings.value.copy(linkSources = updatedMap)
     }
@@ -245,6 +273,16 @@ class SettingsManager(context: Context) {
         currentMap[type] = config
         persistLinkSourceConfig(type, config)
         _settings.value = _settings.value.copy(linkSources = currentMap)
+    }
+
+    fun updateLinkSourceUrl(type: LinkSourceType, rawUrl: String) {
+        val cleanUrl = if (rawUrl.isBlank()) {
+            ""
+        } else {
+            com.example.data.remote.LinkValidator.sanitizeAndAutoCorrect(rawUrl).ifBlank { rawUrl.trim() }
+        }
+        val currentCfg = _settings.value.configFor(type)
+        updateLinkSourceConfig(type, currentCfg.copy(customUrl = cleanUrl))
     }
 
     fun updateCustomSourceConfig(config: LinkSourceConfig) {
@@ -259,6 +297,7 @@ class SettingsManager(context: Context) {
             .putBoolean("src_download_${type.name}", cfg.allowDownload)
             .putString("src_category_${type.name}", cfg.targetCategory.name)
             .putString("src_mediatype_${type.name}", cfg.mediaType.name)
+            .putString("src_url_${type.name}", cfg.customUrl)
             .apply()
     }
 
@@ -321,6 +360,26 @@ class SettingsManager(context: Context) {
     fun updateShowLocalFiles(show: Boolean) {
         prefs.edit().putBoolean(KEY_SHOW_LOCAL, show).apply()
         _settings.value = _settings.value.copy(showLocalDeviceFiles = show)
+    }
+
+    fun updateShowLocalMediaInHomeFeed(show: Boolean) {
+        prefs.edit().putBoolean(KEY_SHOW_LOCAL_IN_HOME, show).apply()
+        _settings.value = _settings.value.copy(showLocalMediaInHomeFeed = show)
+    }
+
+    fun updateLocalMediaDisplayMode(mode: LocalMediaDisplayMode) {
+        prefs.edit().putString(KEY_LOCAL_MEDIA_DISPLAY_MODE, mode.name).apply()
+        _settings.value = _settings.value.copy(localMediaDisplayMode = mode)
+    }
+
+    fun updateShowReelsInHome(show: Boolean) {
+        prefs.edit().putBoolean(KEY_SHOW_REELS_IN_HOME, show).apply()
+        _settings.value = _settings.value.copy(showReelsInHome = show)
+    }
+
+    fun updateShowReelsCount(show: Boolean) {
+        prefs.edit().putBoolean(KEY_SHOW_REELS_COUNT, show).apply()
+        _settings.value = _settings.value.copy(showReelsCount = show)
     }
 
     fun updateShowOfficialOnly(officialOnly: Boolean) {

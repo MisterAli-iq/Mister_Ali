@@ -460,8 +460,10 @@ fun SettingsScreen(
                     accentHex = accentHex,
                     customTheme = customTheme,
                     onSetAllEnabled = { enabled ->
-                        val updatedMap = LinkSourceType.entries.associateWith { src ->
-                            draftSettings.configFor(src).copy(enabled = enabled)
+                        val updatedMap = draftSettings.linkSources.toMutableMap().apply {
+                            LinkSourceType.twelvePlatforms.forEach { src ->
+                                put(src, draftSettings.configFor(src).copy(enabled = enabled))
+                            }
                         }
                         draftSettings = draftSettings.copy(linkSources = updatedMap)
                     },
@@ -767,6 +769,35 @@ fun SettingsScreen(
                         onCheckedChange = { draftSettings = draftSettings.copy(showLocalDeviceFiles = it) },
                         colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = accentHex),
                         modifier = Modifier.testTag("toggle_show_local_files_switch")
+                    )
+                }
+
+                // Toggle to show local media in Home feed and Search
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "إظهار الوسائط المحلية في الصفحة الرئيسية والبحث",
+                            color = customTheme.textPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "عرض فيديوهات وصوتيات الهاتف في قائمة الفيديوهات بالرئيسية والبحث عنها بالاسم",
+                            color = customTheme.textSecondary,
+                            fontSize = 10.sp
+                        )
+                    }
+                    Switch(
+                        checked = draftSettings.showLocalMediaInHomeFeed,
+                        onCheckedChange = { draftSettings = draftSettings.copy(showLocalMediaInHomeFeed = it) },
+                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = accentHex),
+                        modifier = Modifier.testTag("switch_show_local_in_home")
                     )
                 }
 

@@ -140,7 +140,7 @@ object MediaStreamResolver {
             selectedQualityLabel = "HD",
             pageUrl = pageUrl,
             fallbackEmbedUrl = "${pageUrl.trimEnd('/')}/embed/captioned/",
-            snifferUrl = pageUrl,
+            snifferUrl = "${pageUrl.trimEnd('/')}/embed/captioned/",
             requestHeaders = headers,
             title = title,
             thumbnailUrl = thumbnailUrl,
@@ -148,6 +148,96 @@ object MediaStreamResolver {
             channelName = "رحمة رياض • إنستغرام الرسمي",
             channelHandle = handle,
             isShort = true,
+            isDirectVerified = true
+        )
+        PreferredQuality.entries.forEach { q ->
+            putCachedStream(
+                sourceUrl = pageUrl,
+                videoIdHint = "",
+                preferredQuality = q,
+                result = result
+            )
+        }
+    }
+
+    fun preCacheTikTokStream(
+        pageUrl: String,
+        directVideoUrl: String,
+        audioUrl: String? = null,
+        title: String?,
+        thumbnailUrl: String?,
+        channelName: String? = null,
+        handle: String? = null,
+        durationSeconds: Int = 0
+    ) {
+        if (pageUrl.isBlank() || !directVideoUrl.startsWith("http", ignoreCase = true)) return
+        val headers = mapOf(
+            "User-Agent" to ANDROID_CHROME_UA,
+            "Referer" to "https://www.tiktok.com/"
+        )
+        val result = ResolvedStreamResult(
+            streamUrl = directVideoUrl,
+            downloadVideoUrl = directVideoUrl,
+            downloadAudioUrl = audioUrl ?: directVideoUrl,
+            videoMimeType = "video/mp4",
+            audioMimeType = if (!audioUrl.isNullOrBlank()) "audio/mpeg" else "video/mp4",
+            selectedQualityLabel = "HD",
+            pageUrl = pageUrl,
+            fallbackEmbedUrl = Regex("""/video/(\d+)""").find(pageUrl)?.groupValues?.getOrNull(1)?.let {
+                "https://www.tiktok.com/embed/v2/$it"
+            } ?: pageUrl,
+            snifferUrl = pageUrl,
+            requestHeaders = headers,
+            title = title,
+            thumbnailUrl = thumbnailUrl,
+            platformLabel = channelName ?: "تيك توك",
+            channelName = channelName ?: handle ?: "تيك توك",
+            channelHandle = handle,
+            isShort = true,
+            durationSeconds = durationSeconds,
+            isDirectVerified = true
+        )
+        PreferredQuality.entries.forEach { q ->
+            putCachedStream(
+                sourceUrl = pageUrl,
+                videoIdHint = "",
+                preferredQuality = q,
+                result = result
+            )
+        }
+    }
+
+    fun preCacheDirectMediaStream(
+        pageUrl: String,
+        directMediaUrl: String,
+        title: String? = null,
+        thumbnailUrl: String? = null,
+        platformLabel: String = "فيديو ويب",
+        channelName: String? = null,
+        isShort: Boolean = false
+    ) {
+        if (pageUrl.isBlank() || !isDirectMediaUri(directMediaUrl)) return
+        val isHls = isHlsStreamUrl(directMediaUrl)
+        val isAudio = isAudioPath(directMediaUrl.lowercase())
+        val headers = mapOf(
+            "User-Agent" to ANDROID_CHROME_UA,
+            "Referer" to pageUrl
+        )
+        val result = ResolvedStreamResult(
+            streamUrl = directMediaUrl,
+            downloadVideoUrl = if (!isHls && !isAudio) directMediaUrl else null,
+            downloadAudioUrl = if (!isHls) directMediaUrl else null,
+            videoMimeType = if (isHls) "application/x-mpegurl" else if (isAudio) "audio/mp4" else "video/mp4",
+            selectedQualityLabel = "HD",
+            pageUrl = pageUrl,
+            fallbackEmbedUrl = pageUrl,
+            snifferUrl = pageUrl,
+            requestHeaders = headers,
+            title = title,
+            thumbnailUrl = thumbnailUrl,
+            platformLabel = platformLabel,
+            channelName = channelName ?: platformLabel,
+            isShort = isShort,
             isDirectVerified = true
         )
         PreferredQuality.entries.forEach { q ->
@@ -281,7 +371,27 @@ object MediaStreamResolver {
                 return@withTimeoutOrNull resolveFacebookStream(effectiveRaw, preferredQuality, verifyNetworkStream)
             }
 
-            // 7. Generic webpage OpenGraph / JSON-LD / HTML5 <video> scan + sniffer target URL
+            // 7. Dailymotion Video
+            if (effectiveLower.contains("dailymotion.com") || effectiveLower.contains("dai.ly/")) {
+                return@withTimeoutOrNull resolveDailymotionStream(effectiveRaw, preferredQuality, verifyNetworkStream)
+            }
+
+            // 8. Vimeo Video
+            if (effectiveLower.contains("vimeo.com")) {
+                return@withTimeoutOrNull resolveVimeoStream(effectiveRaw, preferredQuality, verifyNetworkStream)
+            }
+
+            // 9. SoundCloud Track
+            if (effectiveLower.contains("soundcloud.com")) {
+                return@withTimeoutOrNull resolveSoundCloudStream(effectiveRaw, verifyNetworkStream)
+            }
+
+            // 9b. Spotify Track / Album / Artist / Episode
+            if (effectiveLower.contains("open.spotify.com") || effectiveLower.contains("spotify.com") || effectiveLower.contains("spoti.fi")) {
+                return@withTimeoutOrNull resolveSpotifyStream(effectiveRaw, verifyNetworkStream)
+            }
+
+            // 10. Generic webpage OpenGraph / JSON-LD / HTML5 <video> scan + sniffer target URL
             if (effectiveLower.startsWith("http://") || effectiveLower.startsWith("https://")) {
                 return@withTimeoutOrNull resolveGenericWebVideo(effectiveRaw, verifyNetworkStream)
             }
@@ -404,7 +514,12 @@ object MediaStreamResolver {
             lower.contains("instagram.com/p/") ||
             lower.contains("instagram.com/tv/") ||
             (lower.contains("tiktok.com/") && lower.contains("/video/")) ||
-            lower.contains("facebook.com/plugins/")
+            lower.contains("facebook.com/plugins/") ||
+            lower.contains("dailymotion.com/video/") ||
+            lower.contains("dailymotion.com/embed/") ||
+            lower.contains("dai.ly/") ||
+            Regex("""^https?://(?:www\.)?vimeo\.com/\d+""").containsMatchIn(lower) ||
+            (lower.contains("soundcloud.com/") && !lower.contains("sndcdn.com"))
         ) {
             return false
         }
@@ -417,9 +532,11 @@ object MediaStreamResolver {
         return pathWithoutQuery.contains("googlevideo.com/videoplayback") ||
             pathWithoutQuery.contains("manifest.googlevideo.com") ||
             pathWithoutQuery.contains("hls_playlist") ||
+            pathWithoutQuery.contains("tikwm.com/video/media") ||
+            pathWithoutQuery.contains("p.scdn.co/mp3-preview") ||
             (pathWithoutQuery.contains("tiktokcdn") && (lower.contains("mime_type=video") || pathWithoutQuery.contains("/video/"))) ||
             (pathWithoutQuery.contains("fbcdn.net") && (lower.contains(".mp4") || lower.contains("efg="))) ||
-            (pathWithoutQuery.contains("cdninstagram.com") && lower.contains(".mp4"))
+            (pathWithoutQuery.contains("cdninstagram.com") && !pathWithoutQuery.endsWith(".jpg") && !pathWithoutQuery.endsWith(".webp") && (lower.contains(".mp4") || lower.contains("mime_type=video")))
     }
 
     private fun isAudioPath(lowerUrl: String): Boolean {
@@ -1186,7 +1303,21 @@ object MediaStreamResolver {
 
     private fun resolveInstagramStream(url: String, verifyNetworkStream: Boolean): ResolvedStreamResult {
         val cleanUrl = url.substringBefore("?").trimEnd('/') + "/"
-        val embedFallback = "${cleanUrl}embed/captioned/"
+        val shortcodeMatch = Regex("""instagram\.com/(?:[^/]+/)?(reel|p|tv)/([A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE)
+            .find(cleanUrl)
+        val typeSegment = shortcodeMatch?.groupValues?.getOrNull(1)?.lowercase() ?: "reel"
+        val shortcode = shortcodeMatch?.groupValues?.getOrNull(2)
+        val canonicalUrl = if (shortcode != null) "https://www.instagram.com/$typeSegment/$shortcode/" else cleanUrl
+        val embedCaptioned = if (shortcode != null) {
+            "https://www.instagram.com/$typeSegment/$shortcode/embed/captioned/"
+        } else {
+            "${cleanUrl}embed/captioned/"
+        }
+        val embedPlain = if (shortcode != null) {
+            "https://www.instagram.com/$typeSegment/$shortcode/embed/"
+        } else {
+            "${cleanUrl}embed/"
+        }
         val headers = mapOf(
             "User-Agent" to MOBILE_SAFARI_UA,
             "Referer" to "https://www.instagram.com/"
@@ -1198,17 +1329,19 @@ object MediaStreamResolver {
             .find(cleanUrl)?.groupValues?.getOrNull(1)?.let { "@$it" }
             ?: if (cleanUrl.contains("rahmariadh", ignoreCase = true)) "@rahmariadh" else null
 
-        val shortcode = Regex("""instagram\.com/(?:[^/]+/)?(?:reel|p|tv)/([A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE)
-            .find(cleanUrl)?.groupValues?.getOrNull(1)
         val apiJsonUrl = shortcode?.let { "https://www.instagram.com/p/$it/?__a=1&__d=dis" }
+        val graphqlUrl = shortcode?.let {
+            "https://www.instagram.com/graphql/query/?query_hash=b3055c01b4b222b8a47dc12b090e4e64&variables=%7B%22shortcode%22%3A%22$it%22%7D"
+        }
 
-        for (target in listOfNotNull(apiJsonUrl, cleanUrl, embedFallback)) {
+        // Prioritize login-free embed endpoints + GraphQL/API JSON
+        for (target in listOfNotNull(embedCaptioned, apiJsonUrl, graphqlUrl, embedPlain, canonicalUrl)) {
             try {
                 val reqBuilder = Request.Builder()
                     .url(target)
                     .header("User-Agent", MOBILE_SAFARI_UA)
                     .header("Referer", "https://www.instagram.com/")
-                if (target.contains("__a=1")) {
+                if (target.contains("__a=1") || target.contains("graphql/query")) {
                     reqBuilder
                         .header("X-IG-App-ID", "936619743392459")
                         .header("X-Requested-With", "XMLHttpRequest")
@@ -1217,36 +1350,45 @@ object MediaStreamResolver {
                     reqBuilder.header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                 }
                 client.newCall(reqBuilder.build()).execute().use { resp ->
-                    val bodyStr = resp.body?.string() ?: ""
-                    if (bodyStr.isBlank()) return@use
+                    val rawBody = resp.body?.string() ?: ""
+                    if (rawBody.isBlank()) return@use
 
                     if (resolvedTitle == null) {
-                        resolvedTitle = extractMetaContent(bodyStr, "og:title")
+                        resolvedTitle = extractMetaContent(rawBody, "og:title")
                     }
                     if (resolvedThumb == null) {
-                        resolvedThumb = extractMetaContent(bodyStr, "og:image")
+                        resolvedThumb = extractMetaContent(rawBody, "og:image")
                     }
                     if (resolvedHandle == null) {
                         val handleMatch = Regex("""(@[A-Za-z0-9._]{2,})""").find(resolvedTitle.orEmpty())
                         resolvedHandle = handleMatch?.groupValues?.getOrNull(1)
                     }
 
-                    val jsonVideoMatches = Regex(""""url"\s*:\s*"(https:[^"]+\.mp4[^"]*)"""")
-                        .findAll(bodyStr)
+                    // Normalize double-escaped script/JSON strings inside /embed/captioned/ HTML
+                    val normalizedBody = rawBody
+                        .replace("\\\\/", "/")
+                        .replace("\\\"", "\"")
+                        .replace("\\/", "/")
+                        .replace("\\u0026", "&")
+                        .replace("&amp;", "&")
+
+                    val jsonVideoMatches = Regex(""""(?:video_url|playback_url|url)"\s*:\s*"(https:[^"]+(?:\.mp4|cdninstagram|fbcdn)[^"]*)"""")
+                        .findAll(normalizedBody)
+                        .map { it.groupValues[1] }
+                        .toList()
+                    val cdnMp4Matches = Regex("""(https://[^"'\s<>\\]+\.(?:cdninstagram\.com|fbcdn\.net)/[^"'\s<>\\]*\.mp4[^"'\s<>\\]*)""")
+                        .findAll(normalizedBody)
                         .map { it.groupValues[1] }
                         .toList()
                     val candidates = (listOfNotNull(
-                        extractMetaContent(bodyStr, "og:video:secure_url"),
-                        extractMetaContent(bodyStr, "og:video"),
-                        extractRegexGroup(bodyStr, Regex(""""video_url"\s*:\s*"(https:[^"]+)"""")),
-                        extractRegexGroup(bodyStr, Regex(""""contentUrl"\s*:\s*"(https:[^"]+\.mp4[^"]*)"""")),
-                        extractRegexGroup(bodyStr, Regex("""(https?:[^"'\s<>]+\.mp4[^"'\s<>]*)"""))
-                    ) + jsonVideoMatches).map { rawCandidate ->
-                        rawCandidate
-                            .replace("\\u0026", "&")
-                            .replace("\\/", "/")
-                            .replace("&amp;", "&")
-                    }.distinct()
+                        extractMetaContent(rawBody, "og:video:secure_url"),
+                        extractMetaContent(rawBody, "og:video"),
+                        extractRegexGroup(normalizedBody, Regex(""""video_url"\s*:\s*"(https:[^"]+)"""")),
+                        extractRegexGroup(normalizedBody, Regex(""""playback_url"\s*:\s*"(https:[^"]+)"""")),
+                        extractRegexGroup(normalizedBody, Regex(""""contentUrl"\s*:\s*"(https:[^"]+\.mp4[^"]*)"""")),
+                        extractRegexGroup(normalizedBody, Regex("""<video[^>]+src=["'](https:[^"']+)["']""", RegexOption.IGNORE_CASE)),
+                        extractRegexGroup(normalizedBody, Regex("""(https?:[^"'\s<>]+\.mp4[^"'\s<>]*)"""))
+                    ) + jsonVideoMatches + cdnMp4Matches).distinct()
 
                     for (candidate in candidates) {
                         if (isDirectMediaUri(candidate) && (!verifyNetworkStream || verifyDirectPlayableStream(candidate, headers))) {
@@ -1254,9 +1396,9 @@ object MediaStreamResolver {
                                 streamUrl = candidate,
                                 downloadVideoUrl = candidate,
                                 downloadAudioUrl = candidate,
-                                pageUrl = cleanUrl,
-                                fallbackEmbedUrl = embedFallback,
-                                snifferUrl = cleanUrl,
+                                pageUrl = canonicalUrl,
+                                fallbackEmbedUrl = embedCaptioned,
+                                snifferUrl = embedCaptioned,
                                 requestHeaders = headers,
                                 title = resolvedTitle ?: "ريلز إنستغرام",
                                 thumbnailUrl = resolvedThumb,
@@ -1276,8 +1418,9 @@ object MediaStreamResolver {
 
         return ResolvedStreamResult(
             streamUrl = null,
-            pageUrl = cleanUrl,
-            fallbackEmbedUrl = embedFallback,
+            pageUrl = canonicalUrl,
+            fallbackEmbedUrl = embedCaptioned,
+            snifferUrl = embedCaptioned,
             requestHeaders = headers,
             title = resolvedTitle ?: "ريلز إنستغرام",
             thumbnailUrl = resolvedThumb,
@@ -1393,6 +1536,7 @@ object MediaStreamResolver {
             streamUrl = null,
             pageUrl = url,
             fallbackEmbedUrl = embedFallback,
+            snifferUrl = embedFallback,
             requestHeaders = headers,
             title = resolvedTitle ?: "فيديو تيك توك",
             thumbnailUrl = resolvedThumb,
@@ -1492,6 +1636,7 @@ object MediaStreamResolver {
             streamUrl = null,
             pageUrl = url,
             fallbackEmbedUrl = embedFallback,
+            snifferUrl = embedFallback,
             requestHeaders = headers,
             title = resolvedTitle ?: "فيديو فيسبوك",
             thumbnailUrl = resolvedThumb,
@@ -1529,16 +1674,19 @@ object MediaStreamResolver {
                 }
                 val html = resp.body?.string() ?: ""
                 resolvedTitle = extractMetaContent(html, "og:title")
-                resolvedThumb = extractMetaContent(html, "og:image")
+                    ?: extractRegexGroup(html, Regex("""<title[^>]*>([^<]+)</title>""", RegexOption.IGNORE_CASE))?.trim()
+                resolvedThumb = resolveRelativeUrl(url, extractMetaContent(html, "og:image"))
+                val baseUri = resp.request.url.toString()
                 val candidates = listOfNotNull(
                     extractMetaContent(html, "og:video:secure_url"),
                     extractMetaContent(html, "og:video"),
                     extractMetaContent(html, "twitter:player:stream"),
                     extractRegexGroup(html, Regex(""""contentUrl"\s*:\s*"(https?://[^"]+)"""")),
-                    extractRegexGroup(html, Regex("""<(?:video|source)[^>]+src=["'](https?://[^"']+)["']""")),
+                    extractRegexGroup(html, Regex("""<(?:video|source)[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)),
                     extractRegexGroup(html, Regex("""(https?://[^\s"'<>]+\.(?:mp4|m3u8|webm)(?:\?[^\s"'<>]*)?)"""))
-                ).map {
-                    it.replace("\\u0026", "&").replace("\\/", "/").replace("&amp;", "&")
+                ).mapNotNull { rawCandidate ->
+                    val unescaped = rawCandidate.replace("\\u0026", "&").replace("\\/", "/").replace("&amp;", "&")
+                    resolveRelativeUrl(baseUri, unescaped)
                 }.distinct()
 
                 for (cleanVideo in candidates) {
@@ -1551,6 +1699,7 @@ object MediaStreamResolver {
                             videoMimeType = if (isHls) "application/x-mpegurl" else "video/mp4",
                             pageUrl = url,
                             fallbackEmbedUrl = url,
+                            snifferUrl = url,
                             requestHeaders = headers,
                             title = resolvedTitle,
                             thumbnailUrl = resolvedThumb,
@@ -1567,12 +1716,386 @@ object MediaStreamResolver {
             streamUrl = null,
             pageUrl = url,
             fallbackEmbedUrl = url,
+            snifferUrl = url,
             requestHeaders = headers,
             title = resolvedTitle,
             thumbnailUrl = resolvedThumb,
             platformLabel = "الويب",
             isDirectVerified = false
         )
+    }
+
+    private fun resolveDailymotionStream(
+        url: String,
+        preferredQuality: PreferredQuality,
+        verifyNetworkStream: Boolean
+    ): ResolvedStreamResult {
+        val dmId = Regex("""(?:dailymotion\.com/(?:embed/)?video/|dai\.ly/)([A-Za-z0-9]+)""", RegexOption.IGNORE_CASE)
+            .find(url)?.groupValues?.getOrNull(1)
+        if (dmId.isNullOrBlank()) {
+            return resolveGenericWebVideo(url, verifyNetworkStream)
+        }
+        val embedFallback = "https://www.dailymotion.com/embed/video/$dmId?autoplay=1"
+        val headers = mapOf(
+            "User-Agent" to ANDROID_CHROME_UA,
+            "Referer" to "https://www.dailymotion.com/"
+        )
+        var resolvedTitle: String? = null
+        var resolvedThumb: String? = null
+        var resolvedOwner: String? = null
+        var resolvedDuration = 0
+
+        try {
+            val req = Request.Builder()
+                .url("https://www.dailymotion.com/player/metadata/video/$dmId")
+                .header("User-Agent", ANDROID_CHROME_UA)
+                .header("Referer", "https://www.dailymotion.com/")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val json = JSONObject(resp.body?.string() ?: "{}")
+                    resolvedTitle = json.optString("title").takeIf { it.isNotBlank() }
+                    resolvedOwner = json.optJSONObject("owner")?.optString("screenname")?.takeIf { it.isNotBlank() }
+                    resolvedDuration = json.optInt("duration", 0)
+                    val posters = json.optJSONObject("posters")
+                    resolvedThumb = posters?.optString("720")?.takeIf { it.startsWith("http") }
+                        ?: posters?.optString("480")?.takeIf { it.startsWith("http") }
+                    val qualities = json.optJSONObject("qualities")
+                    if (qualities != null) {
+                        val candidateList = mutableListOf<StreamFormatCandidate>()
+                        val keys = qualities.keys()
+                        while (keys.hasNext()) {
+                            val qKey = keys.next()
+                            val arr = qualities.optJSONArray(qKey) ?: continue
+                            val height = qKey.toIntOrNull() ?: if (qKey == "auto") preferredQuality.maxHeightPx else 360
+                            for (i in 0 until arr.length()) {
+                                val st = arr.optJSONObject(i) ?: continue
+                                val mediaUrl = st.optString("url").takeIf { it.startsWith("http") } ?: continue
+                                val mime = st.optString("type", "application/x-mpegurl")
+                                candidateList.add(
+                                    StreamFormatCandidate(
+                                        url = mediaUrl,
+                                        heightPx = height,
+                                        mimeType = mime
+                                    )
+                                )
+                            }
+                        }
+                        val ordered = candidateList.sortedWith(
+                            compareByDescending<StreamFormatCandidate> {
+                                if (it.mimeType.contains("mp4", true)) 1 else 0
+                            }.thenByDescending {
+                                if (it.heightPx <= preferredQuality.maxHeightPx) it.heightPx else -it.heightPx
+                            }
+                        )
+                        for (candidate in ordered) {
+                            val isHls = isHlsStreamUrl(candidate.url) || candidate.mimeType.contains("mpegurl", true)
+                            if (!verifyNetworkStream || verifyDirectPlayableStream(candidate.url, headers)) {
+                                return ResolvedStreamResult(
+                                    streamUrl = candidate.url,
+                                    downloadVideoUrl = if (!isHls) candidate.url else null,
+                                    downloadAudioUrl = if (!isHls) candidate.url else null,
+                                    videoMimeType = if (isHls) "application/x-mpegurl" else "video/mp4",
+                                    selectedQualityLabel = "${candidate.heightPx}p",
+                                    pageUrl = url,
+                                    fallbackEmbedUrl = embedFallback,
+                                    snifferUrl = url,
+                                    requestHeaders = headers,
+                                    title = resolvedTitle ?: "فيديو Dailymotion",
+                                    thumbnailUrl = resolvedThumb,
+                                    platformLabel = resolvedOwner?.let { "Dailymotion • $it" } ?: "Dailymotion",
+                                    channelName = resolvedOwner ?: "Dailymotion",
+                                    isShort = resolvedDuration in 1..60,
+                                    durationSeconds = resolvedDuration,
+                                    isDirectVerified = true
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Dailymotion resolution error: ${e.message}")
+        }
+
+        return ResolvedStreamResult(
+            streamUrl = null,
+            pageUrl = url,
+            fallbackEmbedUrl = embedFallback,
+            snifferUrl = url,
+            requestHeaders = headers,
+            title = resolvedTitle ?: "فيديو Dailymotion",
+            thumbnailUrl = resolvedThumb,
+            platformLabel = "Dailymotion",
+            channelName = resolvedOwner ?: "Dailymotion",
+            isShort = resolvedDuration in 1..60,
+            durationSeconds = resolvedDuration,
+            isDirectVerified = false
+        )
+    }
+
+    private fun resolveVimeoStream(
+        url: String,
+        preferredQuality: PreferredQuality,
+        verifyNetworkStream: Boolean
+    ): ResolvedStreamResult {
+        val vimeoId = Regex("""vimeo\.com/(?:video/)?(\d+)""", RegexOption.IGNORE_CASE)
+            .find(url)?.groupValues?.getOrNull(1)
+        if (vimeoId.isNullOrBlank()) {
+            return resolveGenericWebVideo(url, verifyNetworkStream)
+        }
+        val embedFallback = "https://player.vimeo.com/video/$vimeoId?autoplay=1"
+        val headers = mapOf(
+            "User-Agent" to ANDROID_CHROME_UA,
+            "Referer" to "https://vimeo.com/"
+        )
+        try {
+            val req = Request.Builder()
+                .url("https://player.vimeo.com/video/$vimeoId/config")
+                .header("User-Agent", ANDROID_CHROME_UA)
+                .header("Referer", "https://vimeo.com/")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val json = JSONObject(resp.body?.string() ?: "{}")
+                    val videoObj = json.optJSONObject("video")
+                    val title = videoObj?.optString("title")?.takeIf { it.isNotBlank() }
+                    val dur = videoObj?.optInt("duration", 0) ?: 0
+                    val ownerName = videoObj?.optJSONObject("owner")?.optString("name")?.takeIf { it.isNotBlank() }
+                    val thumbs = videoObj?.optJSONObject("thumbs")
+                    val thumb = thumbs?.optString("640")?.takeIf { it.startsWith("http") }
+                        ?: thumbs?.optString("base")?.takeIf { it.startsWith("http") }
+                    val files = json.optJSONObject("request")?.optJSONObject("files")
+                    val progressive = files?.optJSONArray("progressive")
+                    val candidates = mutableListOf<StreamFormatCandidate>()
+                    if (progressive != null) {
+                        for (i in 0 until progressive.length()) {
+                            val obj = progressive.optJSONObject(i) ?: continue
+                            val streamUrl = obj.optString("url").takeIf { it.startsWith("http") } ?: continue
+                            candidates.add(
+                                StreamFormatCandidate(
+                                    url = streamUrl,
+                                    heightPx = obj.optInt("height", 360),
+                                    mimeType = obj.optString("mime", "video/mp4")
+                                )
+                            )
+                        }
+                    }
+                    val best = selectBestVideoCandidate(candidates, preferredQuality.maxHeightPx)
+                    if (best != null && (!verifyNetworkStream || verifyDirectPlayableStream(best.url, headers))) {
+                        return ResolvedStreamResult(
+                            streamUrl = best.url,
+                            downloadVideoUrl = best.url,
+                            downloadAudioUrl = best.url,
+                            videoMimeType = best.mimeType,
+                            selectedQualityLabel = "${best.heightPx}p",
+                            pageUrl = url,
+                            fallbackEmbedUrl = embedFallback,
+                            snifferUrl = url,
+                            requestHeaders = headers,
+                            title = title ?: "فيديو Vimeo",
+                            thumbnailUrl = thumb,
+                            platformLabel = ownerName?.let { "Vimeo • $it" } ?: "Vimeo",
+                            channelName = ownerName ?: "Vimeo",
+                            isShort = dur in 1..60,
+                            durationSeconds = dur,
+                            isDirectVerified = true
+                        )
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Vimeo config extraction failed: ${e.message}")
+        }
+        val generic = resolveGenericWebVideo(url, verifyNetworkStream)
+        return generic.copy(
+            fallbackEmbedUrl = generic.fallbackEmbedUrl ?: embedFallback,
+            platformLabel = "Vimeo"
+        )
+    }
+
+    private fun resolveSoundCloudStream(
+        url: String,
+        verifyNetworkStream: Boolean
+    ): ResolvedStreamResult {
+        val cleanUrl = url.substringBefore("?")
+        val encoded = runCatching { URLEncoder.encode(cleanUrl, "UTF-8") }.getOrDefault(cleanUrl)
+        val widgetEmbed = "https://w.soundcloud.com/player/?url=$encoded&auto_play=true&visual=true"
+        val headers = mapOf(
+            "User-Agent" to ANDROID_CHROME_UA,
+            "Referer" to "https://soundcloud.com/"
+        )
+        var resolvedTitle: String? = null
+        var resolvedThumb: String? = null
+        var resolvedArtist: String? = null
+
+        try {
+            val oembedReq = Request.Builder()
+                .url("https://soundcloud.com/oembed?format=json&url=$encoded")
+                .header("User-Agent", ANDROID_CHROME_UA)
+                .build()
+            client.newCall(oembedReq).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val json = JSONObject(resp.body?.string() ?: "{}")
+                    resolvedTitle = json.optString("title").takeIf { it.isNotBlank() }
+                    resolvedArtist = json.optString("author_name").takeIf { it.isNotBlank() }
+                    resolvedThumb = json.optString("thumbnail_url").takeIf { it.startsWith("http") }
+                }
+            }
+        } catch (_: Exception) {}
+
+        val generic = resolveGenericWebVideo(cleanUrl, verifyNetworkStream)
+        if (!generic.streamUrl.isNullOrBlank()) {
+            return generic.copy(
+                title = generic.title ?: resolvedTitle,
+                thumbnailUrl = generic.thumbnailUrl ?: resolvedThumb,
+                channelName = resolvedArtist ?: "ساوند كلاود",
+                platformLabel = resolvedArtist?.let { "ساوند كلاود • $it" } ?: "ساوند كلاود",
+                fallbackEmbedUrl = widgetEmbed
+            )
+        }
+
+        return ResolvedStreamResult(
+            streamUrl = null,
+            pageUrl = cleanUrl,
+            fallbackEmbedUrl = widgetEmbed,
+            snifferUrl = widgetEmbed,
+            requestHeaders = headers,
+            title = resolvedTitle ?: generic.title ?: "مقطع ساوند كلاود",
+            thumbnailUrl = resolvedThumb ?: generic.thumbnailUrl,
+            platformLabel = resolvedArtist?.let { "ساوند كلاود • $it" } ?: "ساوند كلاود",
+            channelName = resolvedArtist ?: "ساوند كلاود",
+            isShort = false,
+            isDirectVerified = false
+        )
+    }
+
+    private fun resolveSpotifyStream(
+        url: String,
+        verifyNetworkStream: Boolean
+    ): ResolvedStreamResult {
+        val cleanUrl = url.substringBefore("?")
+        val match = Regex("""open\.spotify\.com/(?:embed/)?(track|album|playlist|artist|episode|show)/([A-Za-z0-9]+)""", RegexOption.IGNORE_CASE)
+            .find(cleanUrl)
+        val spotifyType = match?.groupValues?.getOrNull(1)?.lowercase()
+        val spotifyId = match?.groupValues?.getOrNull(2)
+        val embedUrl = if (!spotifyType.isNullOrBlank() && !spotifyId.isNullOrBlank()) {
+            "https://open.spotify.com/embed/$spotifyType/$spotifyId?utm_source=generator&theme=0"
+        } else {
+            cleanUrl
+        }
+        val headers = mapOf(
+            "User-Agent" to ANDROID_CHROME_UA,
+            "Referer" to "https://open.spotify.com/"
+        )
+
+        var resolvedTitle: String? = null
+        var resolvedThumb: String? = null
+        var resolvedArtist: String? = null
+        var previewMp3Url: String? = null
+        var durationSec = 0
+
+        try {
+            val encoded = URLEncoder.encode(cleanUrl, "UTF-8")
+            val oembedReq = Request.Builder()
+                .url("https://open.spotify.com/oembed?url=$encoded")
+                .header("User-Agent", ANDROID_CHROME_UA)
+                .build()
+            client.newCall(oembedReq).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val json = JSONObject(resp.body?.string() ?: "{}")
+                    resolvedTitle = json.optString("title").takeIf { it.isNotBlank() }
+                    resolvedThumb = json.optString("thumbnail_url").takeIf { it.startsWith("http") }
+                }
+            }
+        } catch (_: Exception) {}
+
+        if (!spotifyType.isNullOrBlank() && !spotifyId.isNullOrBlank()) {
+            try {
+                val embedFetchUrl = "https://open.spotify.com/embed/$spotifyType/$spotifyId"
+                val req = Request.Builder()
+                    .url(embedFetchUrl)
+                    .header("User-Agent", ANDROID_CHROME_UA)
+                    .header("Accept", "text/html,application/xhtml+xml")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val html = resp.body?.string().orEmpty()
+                        val normalized = html.replace("\\/", "/").replace("\\u0026", "&")
+                        if (resolvedTitle == null) {
+                            resolvedTitle = extractMetaContent(html, "og:title")
+                                ?: extractRegexGroup(normalized, Regex(""""name"\s*:\s*"([^"]{2,120})""""))
+                        }
+                        if (resolvedThumb == null) {
+                            resolvedThumb = extractMetaContent(html, "og:image")
+                        }
+                        resolvedArtist = extractRegexGroup(normalized, Regex(""""subtitle"\s*:\s*"([^"]{2,100})""""))
+                        val durMs = extractRegexGroup(normalized, Regex(""""duration"\s*:\s*(\d+)"""))?.toLongOrNull() ?: 0L
+                        if (durMs > 0L) durationSec = (durMs / 1000L).toInt()
+                        previewMp3Url = extractRegexGroup(
+                            normalized,
+                            Regex(""""url"\s*:\s*"(https://p\.scdn\.co/mp3-preview/[^"]+)"""")
+                        ) ?: extractRegexGroup(
+                            normalized,
+                            Regex("""(https://p\.scdn\.co/mp3-preview/[A-Za-z0-9_-]+(?:\?[^"'\s<>]+)?)""")
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Spotify embed extraction failed: ${e.message}")
+            }
+        }
+
+        val verifiedPreview = previewMp3Url?.takeIf { candidate ->
+            isDirectMediaUri(candidate) && (!verifyNetworkStream || verifyDirectPlayableStream(candidate, headers))
+        }
+        if (verifiedPreview != null) {
+            return ResolvedStreamResult(
+                streamUrl = verifiedPreview,
+                downloadAudioUrl = verifiedPreview,
+                videoMimeType = "audio/mpeg",
+                audioMimeType = "audio/mpeg",
+                pageUrl = cleanUrl,
+                fallbackEmbedUrl = embedUrl,
+                snifferUrl = embedUrl,
+                requestHeaders = headers,
+                title = resolvedTitle ?: "مقطع سبوتيفاي",
+                thumbnailUrl = resolvedThumb,
+                platformLabel = resolvedArtist?.let { "سبوتيفاي • $it" } ?: "سبوتيفاي",
+                channelName = resolvedArtist ?: "سبوتيفاي",
+                durationSeconds = durationSec,
+                isShort = false,
+                isDirectVerified = true
+            )
+        }
+
+        return ResolvedStreamResult(
+            streamUrl = null,
+            pageUrl = cleanUrl,
+            fallbackEmbedUrl = embedUrl,
+            snifferUrl = embedUrl,
+            requestHeaders = headers,
+            title = resolvedTitle ?: "مقطع سبوتيفاي",
+            thumbnailUrl = resolvedThumb,
+            platformLabel = resolvedArtist?.let { "سبوتيفاي • $it" } ?: "سبوتيفاي",
+            channelName = resolvedArtist ?: "سبوتيفاي",
+            durationSeconds = durationSec,
+            isShort = false,
+            isDirectVerified = false
+        )
+    }
+
+    private fun resolveRelativeUrl(baseUrl: String, candidate: String?): String? {
+        val raw = candidate?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        return try {
+            val base = java.net.URI(baseUrl)
+            val resolved = base.resolve(raw).toString()
+            if (resolved.startsWith("http://", ignoreCase = true) || resolved.startsWith("https://", ignoreCase = true)) {
+                resolved
+            } else null
+        } catch (_: Exception) {
+            raw.takeIf { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
+        }
     }
 
     private fun extractMetaContent(html: String, propertyName: String): String? {

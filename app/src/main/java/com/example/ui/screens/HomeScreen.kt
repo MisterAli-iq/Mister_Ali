@@ -32,26 +32,39 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SearchOff
+import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -70,10 +83,13 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.RahmaCatalog
+import com.example.data.local.RealMediaThumbnail
 import com.example.data.remote.GroundedSearchUiState
+import com.example.model.LinkSourceType
 import com.example.model.RahmaReel
 import com.example.model.Song
 import com.example.model.SongCategory
+import com.example.model.SongSortOption
 import com.example.ui.components.CategoryChips
 import com.example.ui.components.GridVideoCard
 import com.example.ui.components.GroundedSearchCard
@@ -81,7 +97,9 @@ import com.example.ui.components.VideoCard
 import com.example.ui.theme.LocalCustomTheme
 import com.example.ui.theme.YouTubeGold
 import com.example.ui.theme.YouTubeRed
+import kotlinx.coroutines.delay
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     allSongs: List<Song>,
@@ -102,6 +120,7 @@ fun HomeScreen(
     isGridView: Boolean = false,
     hideCategoriesBar: Boolean = false,
     hiddenCategories: Set<SongCategory> = emptySet(),
+    customLinkDomains: List<String> = emptyList(),
     groundedSearchState: GroundedSearchUiState = GroundedSearchUiState.Idle,
     onRunGroundedSearch: (String) -> Unit = {},
     onDismissGroundedSearch: () -> Unit = {},
@@ -117,23 +136,51 @@ fun HomeScreen(
     onRefreshFeed: () -> Unit = {},
     onLoadMoreChannel: () -> Unit = {},
     onOpenShorts: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
+    sortOption: SongSortOption = SongSortOption.DEFAULT,
+    onSortOptionSelected: (SongSortOption) -> Unit = {},
+    selectedSourceFilter: LinkSourceType? = null,
+    enabledSources: List<LinkSourceType> = LinkSourceType.twelvePlatforms,
+    onSourceFilterSelected: (LinkSourceType?) -> Unit = {},
+    showReelsInHome: Boolean = true,
+    showReelsCount: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val customTheme = LocalCustomTheme.current
     val focusManager = LocalFocusManager.current
+    val pullRefreshState = rememberPullToRefreshState()
+    var isPullRefreshing by remember { mutableStateOf(false) }
 
-    Column(
+    LaunchedEffect(isPullRefreshing, isLoadingFeed) {
+        if (isPullRefreshing && !isLoadingFeed) {
+            delay(250)
+            isPullRefreshing = false
+        }
+    }
+
+    PullToRefreshBox(
+        isRefreshing = isPullRefreshing,
+        onRefresh = {
+            isPullRefreshing = true
+            onRefreshFeed()
+        },
+        state = pullRefreshState,
         modifier = modifier
             .fillMaxSize()
             .background(customTheme.background)
             .testTag("home_screen")
     ) {
-        // Button ABOVE Search Bar: "بحث أكثر بالذكاء الاصطناعي"
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(customTheme.background)
+        ) {
+        // Top Action Row: AI Smart Search + Sleek Sort Button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Button(
@@ -145,9 +192,10 @@ fun HomeScreen(
                 colors = ButtonDefaults.buttonColors(containerColor = customTheme.surfaceVariant),
                 border = BorderStroke(0.9.dp, YouTubeGold.copy(alpha = 0.7f)),
                 shape = RoundedCornerShape(18.dp),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 modifier = Modifier
-                    .defaultMinSize(minHeight = 40.dp)
+                    .weight(1f)
+                    .defaultMinSize(minHeight = 48.dp)
                     .testTag("ai_search_more_button")
             ) {
                 Icon(
@@ -160,8 +208,10 @@ fun HomeScreen(
                 Text(
                     text = "بحث أكثر بالذكاء الاصطناعي",
                     color = customTheme.textPrimary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -172,6 +222,57 @@ fun HomeScreen(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold
                 )
+            }
+
+            // Sort Button
+            var showSortMenu by remember { mutableStateOf(false) }
+            Box {
+                Button(
+                    onClick = { showSortMenu = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = customTheme.surfaceVariant),
+                    border = BorderStroke(0.9.dp, YouTubeGold.copy(alpha = 0.7f)),
+                    shape = RoundedCornerShape(18.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("home_sort_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Sort,
+                        contentDescription = "فرز",
+                        tint = YouTubeGold,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "فرز: ${sortOption.displayName}",
+                        color = customTheme.textPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+                DropdownMenu(
+                    expanded = showSortMenu,
+                    onDismissRequest = { showSortMenu = false }
+                ) {
+                    SongSortOption.entries.forEach { option ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (sortOption == option) "✓ ${option.displayName}" else option.displayName,
+                                    fontWeight = if (sortOption == option) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (sortOption == option) YouTubeGold else customTheme.textPrimary
+                                )
+                            },
+                            onClick = {
+                                showSortMenu = false
+                                onSortOptionSelected(option)
+                            },
+                            modifier = Modifier.testTag("sort_option_${option.name.lowercase()}")
+                        )
+                    }
+                }
             }
         }
 
@@ -289,45 +390,6 @@ fun HomeScreen(
             }
         }
 
-        // Quick Search Suggestion Chips
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 4.dp)
-                .testTag("smart_search_suggestions")
-        ) {
-            val quickQueries = listOf(
-                "وعد مني",
-                "الكوكب",
-                "اصعد للكمر",
-                "ماكو مني",
-                "@RahmaRiad"
-            )
-            items(quickQueries) { q ->
-                val isCurrent = searchQuery.trim().equals(q, ignoreCase = true)
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (isCurrent) YouTubeRed else customTheme.surfaceVariant)
-                        .border(0.6.dp, if (isCurrent) YouTubeGold else customTheme.border, RoundedCornerShape(14.dp))
-                        .clickable {
-                            focusManager.clearFocus()
-                            onTriggerSmartSearch(q)
-                        }
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                ) {
-                    Text(
-                        text = q,
-                        color = if (isCurrent) Color.White else customTheme.textSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium
-                    )
-                }
-            }
-        }
-
         // Clean Category Chips (controlled from Settings: Hide entire bar or individual categories)
         CategoryChips(
             selectedCategory = selectedCategory,
@@ -336,12 +398,118 @@ fun HomeScreen(
             hiddenCategories = hiddenCategories
         )
 
+        // Compact Collapsible Source Filter Strip
+        var showSourceFilterMenu by remember { mutableStateOf(false) }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Start
+        ) {
+            Box {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(customTheme.surfaceVariant)
+                        .border(
+                            width = 0.8.dp,
+                            color = if (selectedSourceFilter != null) YouTubeGold else customTheme.border,
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        .clickable { showSourceFilterMenu = true }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                        .testTag("home_source_filter_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.FilterList,
+                        contentDescription = "تصفية حسب المصدر",
+                        tint = YouTubeGold,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = "المصدر: ${selectedSourceFilter?.titleArabic ?: "الكل"}",
+                        color = if (selectedSourceFilter != null) YouTubeGold else customTheme.textPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Icon(
+                        imageVector = Icons.Default.ArrowDropDown,
+                        contentDescription = null,
+                        tint = customTheme.textSecondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = showSourceFilterMenu,
+                    onDismissRequest = { showSourceFilterMenu = false }
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = if (selectedSourceFilter == null) "✓ الكل (${enabledSources.size} مصادر)" else "الكل (${enabledSources.size} مصادر)",
+                                fontWeight = if (selectedSourceFilter == null) FontWeight.Bold else FontWeight.Normal,
+                                color = if (selectedSourceFilter == null) YouTubeGold else customTheme.textPrimary
+                            )
+                        },
+                        onClick = {
+                            showSourceFilterMenu = false
+                            onSourceFilterSelected(null)
+                        },
+                        modifier = Modifier.testTag("home_source_option_all")
+                    )
+                    enabledSources.forEach { source ->
+                        val isSelected = selectedSourceFilter == source
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (isSelected) "✓ ${source.titleArabic}" else source.titleArabic,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (isSelected) YouTubeGold else customTheme.textPrimary
+                                )
+                            },
+                            onClick = {
+                                showSourceFilterMenu = false
+                                onSourceFilterSelected(source)
+                            },
+                            modifier = Modifier.testTag("home_source_option_${source.key.lowercase()}")
+                        )
+                    }
+                }
+            }
+
+            if (selectedSourceFilter != null) {
+                Spacer(modifier = Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(customTheme.surface)
+                        .clickable { onSourceFilterSelected(null) }
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                        .testTag("home_source_filter_clear")
+                ) {
+                    Text(
+                        text = "عرض الكل ×",
+                        color = YouTubeRed,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+
         // Live Google / AI Grounded Search Card
         GroundedSearchCard(
             state = groundedSearchState,
             onRetry = onRunGroundedSearch,
             onDismiss = onDismissGroundedSearch,
-            onPlayMediaSource = onPlayExternalUrl
+            onPlayMediaSource = onPlayExternalUrl,
+            customDomains = customLinkDomains
         )
 
         // Active Download Banner
@@ -444,17 +612,28 @@ fun HomeScreen(
                         textAlign = TextAlign.Center
                     )
                     Spacer(modifier = Modifier.height(16.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = onRefreshFeed,
-                            colors = ButtonDefaults.buttonColors(containerColor = YouTubeRed)
+                            colors = ButtonDefaults.buttonColors(containerColor = YouTubeRed),
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                         ) {
                             Text("تحديث القائمة", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                        Button(
+                            onClick = onOpenSettings,
+                            colors = ButtonDefaults.buttonColors(containerColor = customTheme.surfaceVariant),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("empty_open_settings_button")
+                        ) {
+                            Text("مصادر الإعدادات", color = YouTubeGold, fontWeight = FontWeight.Bold)
                         }
                         if (searchQuery.isNotBlank()) {
                             Button(
                                 onClick = { onSearchQueryChange("") },
-                                colors = ButtonDefaults.buttonColors(containerColor = customTheme.surfaceVariant)
+                                colors = ButtonDefaults.buttonColors(containerColor = customTheme.surfaceVariant),
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                             ) {
                                 Text("عرض الكل", color = YouTubeGold, fontWeight = FontWeight.Bold)
                             }
@@ -478,6 +657,7 @@ fun HomeScreen(
                         item(span = { GridItemSpan(columnCount) }) {
                             FeaturedShelfSection(
                                 featuredSongs = featuredSongs,
+                                customLinkDomains = customLinkDomains,
                                 onSongClick = onSongClick,
                                 onToggleFeatured = onToggleFeatured,
                                 onShowAllFeatured = { onCategorySelected(SongCategory.FEATURED) }
@@ -485,10 +665,12 @@ fun HomeScreen(
                         }
                     }
 
-                    if (reels.isNotEmpty() && searchQuery.isBlank()) {
+                    if (showReelsInHome && reels.isNotEmpty() && searchQuery.isBlank()) {
                         item(span = { GridItemSpan(columnCount) }) {
                             ReelsShelfSection(
                                 reels = reels,
+                                customLinkDomains = customLinkDomains,
+                                showReelsCount = showReelsCount,
                                 onOpenShorts = onOpenShorts
                             )
                         }
@@ -505,7 +687,8 @@ fun HomeScreen(
                             onSongClick = onSongClick,
                             onFavoriteToggle = onFavoriteToggle,
                             showLinkBadge = searchQuery.isNotBlank(),
-                            onOpenExternalUrl = onOpenExternalUrl
+                            onOpenExternalUrl = onOpenExternalUrl,
+                            customLinkDomains = customLinkDomains
                         )
                     }
 
@@ -533,6 +716,7 @@ fun HomeScreen(
                     item {
                         FeaturedShelfSection(
                             featuredSongs = featuredSongs,
+                            customLinkDomains = customLinkDomains,
                             onSongClick = onSongClick,
                             onToggleFeatured = onToggleFeatured,
                             onShowAllFeatured = { onCategorySelected(SongCategory.FEATURED) }
@@ -540,10 +724,12 @@ fun HomeScreen(
                     }
                 }
 
-                if (reels.isNotEmpty() && searchQuery.isBlank()) {
+                if (showReelsInHome && reels.isNotEmpty() && searchQuery.isBlank()) {
                     item {
                         ReelsShelfSection(
                             reels = reels,
+                            customLinkDomains = customLinkDomains,
+                            showReelsCount = showReelsCount,
                             onOpenShorts = onOpenShorts
                         )
                     }
@@ -562,7 +748,8 @@ fun HomeScreen(
                         onDownloadClick = onDownloadClick,
                         onToggleFeatured = onToggleFeatured,
                         showLinkBadge = searchQuery.isNotBlank(),
-                        onOpenExternalUrl = onOpenExternalUrl
+                        onOpenExternalUrl = onOpenExternalUrl,
+                        customLinkDomains = customLinkDomains
                     )
                 }
 
@@ -580,12 +767,14 @@ fun HomeScreen(
                 }
             }
         }
+        }
     }
 }
 
 @Composable
 private fun FeaturedShelfSection(
     featuredSongs: List<Song>,
+    customLinkDomains: List<String> = emptyList(),
     onSongClick: (Song) -> Unit,
     onToggleFeatured: (Song) -> Unit,
     onShowAllFeatured: () -> Unit
@@ -658,24 +847,13 @@ private fun FeaturedShelfSection(
                     border = BorderStroke(1.dp, YouTubeGold.copy(alpha = 0.5f))
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
-                        val thumb = featSong.thumbnailUrl
-                            ?: if (featSong.youtubeVideoId.isNotBlank()) "https://i.ytimg.com/vi/${featSong.youtubeVideoId}/hqdefault.jpg" else null
-                        if (!thumb.isNullOrBlank()) {
-                            AsyncImage(
-                                model = thumb,
-                                contentDescription = featSong.arabicTitle,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                                error = painterResource(id = R.drawable.img_rahma_instagram_concert)
-                            )
-                        } else {
-                            Image(
-                                painter = painterResource(id = R.drawable.img_rahma_instagram_concert),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
+                        RealMediaThumbnail(
+                            uriString = featSong.thumbnailUrl ?: featSong.externalUrl,
+                            youtubeVideoId = featSong.youtubeVideoId,
+                            mediaType = featSong.mediaType,
+                            contentDescription = featSong.arabicTitle,
+                            modifier = Modifier.fillMaxSize()
+                        )
 
                         Box(
                             modifier = Modifier
@@ -747,9 +925,9 @@ private fun FeaturedShelfSection(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = RahmaCatalog.displayChannelName(featSong),
+                                text = "المصدر: ${RahmaCatalog.displayMediaSourceLabel(featSong, customLinkDomains)} • ${RahmaCatalog.displayChannelName(featSong)}",
                                 color = YouTubeGold,
-                                fontSize = 10.sp,
+                                fontSize = 9.5.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -764,6 +942,8 @@ private fun FeaturedShelfSection(
 @Composable
 private fun ReelsShelfSection(
     reels: List<RahmaReel>,
+    customLinkDomains: List<String> = emptyList(),
+    showReelsCount: Boolean = true,
     onOpenShorts: () -> Unit
 ) {
     val customTheme = LocalCustomTheme.current
@@ -796,7 +976,7 @@ private fun ReelsShelfSection(
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "مقاطع قصيرة • ريلز (${reels.size})",
+                    text = if (showReelsCount) "مقاطع قصيرة • ريلز (${reels.size})" else "مقاطع قصيرة • ريلز",
                     color = customTheme.textPrimary,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
@@ -829,23 +1009,16 @@ private fun ReelsShelfSection(
                     border = BorderStroke(0.5.dp, Color(0xFF333333))
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
-                        if (!reel.thumbnailUrl.isNullOrBlank()) {
-                            AsyncImage(
-                                model = reel.thumbnailUrl,
-                                contentDescription = reel.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                                error = painterResource(id = R.drawable.rahma_hero_banner)
-                            )
-                        } else {
-                            Image(
-                                painter = painterResource(id = R.drawable.rahma_hero_banner),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                                alpha = 0.65f
-                            )
+                        val reelThumb = reel.thumbnailUrl?.trim()?.takeIf {
+                            it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
                         }
+                        RealMediaThumbnail(
+                            uriString = reelThumb ?: reel.sourceUrl,
+                            youtubeVideoId = reel.youtubeVideoId,
+                            mediaType = "VIDEO",
+                            contentDescription = reel.title,
+                            modifier = Modifier.fillMaxSize()
+                        )
 
                         Box(
                             modifier = Modifier
@@ -870,7 +1043,7 @@ private fun ReelsShelfSection(
                                 .padding(horizontal = 5.dp, vertical = 2.dp)
                         ) {
                             Text(
-                                text = reel.platformLabel,
+                                text = "المصدر: ${RahmaCatalog.displayReelSourceLabel(reel, customLinkDomains)}",
                                 color = Color.White,
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.Bold

@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.RahmaCatalog
+import com.example.data.local.RealMediaThumbnail
 import com.example.model.Song
 import com.example.ui.theme.LocalCustomTheme
 import com.example.ui.theme.YouTubeBlack
@@ -78,14 +79,15 @@ fun VideoCard(
     onToggleFeatured: (Song) -> Unit = {},
     showLinkBadge: Boolean = false,
     onOpenExternalUrl: (String) -> Unit = {},
+    customLinkDomains: List<String> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val customTheme = LocalCustomTheme.current
     var showMenu by remember { mutableStateOf(false) }
 
-    val resolvedThumb = song.thumbnailUrl
-        ?: if (song.youtubeVideoId.isNotBlank()) "https://i.ytimg.com/vi/${song.youtubeVideoId}/hqdefault.jpg" else null
+    val resolvedThumb = RahmaCatalog.resolvedThumbnailUrl(song)
+    val resolvedAvatar = RahmaCatalog.resolvedAvatarUrl(song)
     val resolvedLink = song.externalUrl?.takeIf { it.isNotBlank() }
         ?: if (song.youtubeVideoId.isNotBlank()) "https://www.youtube.com/watch?v=${song.youtubeVideoId}" else null
 
@@ -115,22 +117,13 @@ fun VideoCard(
                         )
                     )
             ) {
-                if (resolvedThumb != null) {
-                    AsyncImage(
-                        model = resolvedThumb,
-                        contentDescription = song.arabicTitle,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                        error = painterResource(id = R.drawable.img_rahma_instagram_concert)
-                    )
-                } else {
-                    Image(
-                        painter = painterResource(id = R.drawable.img_rahma_instagram_concert),
-                        contentDescription = song.arabicTitle,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
+                RealMediaThumbnail(
+                    uriString = resolvedThumb ?: song.externalUrl,
+                    youtubeVideoId = song.youtubeVideoId,
+                    mediaType = song.mediaType,
+                    contentDescription = song.arabicTitle,
+                    modifier = Modifier.fillMaxSize()
+                )
 
                 Box(
                     modifier = Modifier
@@ -217,20 +210,22 @@ fun VideoCard(
                 }
 
                 // Duration Badge
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(8.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(Color(0xDD000000))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = song.durationFormatted,
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                if (song.durationFormatted.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(8.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color(0xDD000000))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = song.durationFormatted,
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }
@@ -242,15 +237,28 @@ fun VideoCard(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.Top
         ) {
-            Image(
-                painter = painterResource(id = R.drawable.rahma_avatar),
-                contentDescription = RahmaCatalog.displayChannelName(song),
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .border(1.dp, YouTubeRed.copy(alpha = 0.5f), CircleShape)
-            )
+            val channelDisplay = RahmaCatalog.displayChannelName(song)
+            val avatarModifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .border(1.dp, YouTubeRed.copy(alpha = 0.5f), CircleShape)
+            if (resolvedAvatar != null) {
+                AsyncImage(
+                    model = resolvedAvatar,
+                    contentDescription = channelDisplay,
+                    contentScale = ContentScale.Crop,
+                    placeholder = painterResource(id = R.drawable.rahma_avatar),
+                    error = painterResource(id = R.drawable.rahma_avatar),
+                    modifier = avatarModifier
+                )
+            } else {
+                Image(
+                    painter = painterResource(id = R.drawable.rahma_avatar),
+                    contentDescription = channelDisplay,
+                    contentScale = ContentScale.Crop,
+                    modifier = avatarModifier
+                )
+            }
 
             Spacer(modifier = Modifier.width(12.dp))
 
@@ -268,7 +276,7 @@ fun VideoCard(
                 Spacer(modifier = Modifier.height(3.dp))
 
                 val isOfficial = RahmaCatalog.isOfficialRahmaChannel(song)
-                val channelDisplay = RahmaCatalog.displayChannelName(song)
+                val subtitleText = RahmaCatalog.formatVideoSubtitle(song, customLinkDomains)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(top = 2.dp)
@@ -283,28 +291,44 @@ fun VideoCard(
                         Spacer(modifier = Modifier.width(4.dp))
                     }
                     Text(
-                        text = buildString {
-                            append(channelDisplay)
-                            if (song.channelHandle.isNotBlank() && !channelDisplay.contains(song.channelHandle, ignoreCase = true)) {
-                                append(" (")
-                                append(song.channelHandle)
-                                append(")")
-                            }
-                            if (song.viewsCount.isNotBlank() && song.viewsCount != song.sourcePlatform && song.viewsCount != channelDisplay) {
-                                append(" • ")
-                                append(song.viewsCount)
-                            }
-                            if (song.publishDate.isNotBlank()) {
-                                append(" • ")
-                                append(song.publishDate)
-                            }
-                        },
+                        text = subtitleText,
                         color = if (isOfficial) YouTubeGold else customTheme.textSecondary,
                         fontSize = 11.sp,
                         fontWeight = if (isOfficial) FontWeight.SemiBold else FontWeight.Normal,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .testTag("video_subtitle_${song.id}")
+                    )
+                }
+
+                // Explicit Media Source Label ("المصدر: ...")
+                val sourceLabel = RahmaCatalog.displayMediaSourceLabel(song, customLinkDomains)
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(customTheme.surfaceVariant)
+                        .border(0.6.dp, YouTubeGold.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                        .testTag("video_source_badge_${song.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Link,
+                        contentDescription = "مصدر الوسائط",
+                        tint = YouTubeGold,
+                        modifier = Modifier.size(11.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "المصدر: $sourceLabel",
+                        color = YouTubeGold,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -466,11 +490,12 @@ fun GridVideoCard(
     onFavoriteToggle: (Song) -> Unit,
     showLinkBadge: Boolean = false,
     onOpenExternalUrl: (String) -> Unit = {},
+    customLinkDomains: List<String> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val customTheme = LocalCustomTheme.current
-    val resolvedThumb = song.thumbnailUrl
-        ?: if (song.youtubeVideoId.isNotBlank()) "https://i.ytimg.com/vi/${song.youtubeVideoId}/hqdefault.jpg" else null
+    val resolvedThumb = RahmaCatalog.resolvedThumbnailUrl(song)
+    val resolvedAvatar = RahmaCatalog.resolvedAvatarUrl(song)
     val resolvedLink = song.externalUrl?.takeIf { it.isNotBlank() }
         ?: if (song.youtubeVideoId.isNotBlank()) "https://www.youtube.com/watch?v=${song.youtubeVideoId}" else null
     val channelDisplay = RahmaCatalog.displayChannelName(song)
@@ -492,22 +517,13 @@ fun GridVideoCard(
                     .aspectRatio(16f / 9f)
                     .background(Color(0xFF1A1A1A))
             ) {
-                if (resolvedThumb != null) {
-                    AsyncImage(
-                        model = resolvedThumb,
-                        contentDescription = song.arabicTitle,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                        error = painterResource(id = R.drawable.img_rahma_instagram_concert)
-                    )
-                } else {
-                    Image(
-                        painter = painterResource(id = R.drawable.img_rahma_instagram_concert),
-                        contentDescription = song.arabicTitle,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
+                RealMediaThumbnail(
+                    uriString = resolvedThumb ?: song.externalUrl,
+                    youtubeVideoId = song.youtubeVideoId,
+                    mediaType = song.mediaType,
+                    contentDescription = song.arabicTitle,
+                    modifier = Modifier.fillMaxSize()
+                )
 
                 Box(
                     modifier = Modifier
@@ -537,20 +553,22 @@ fun GridVideoCard(
                 }
 
                 // Duration badge
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(6.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(Color(0xDD000000))
-                        .padding(horizontal = 5.dp, vertical = 1.dp)
-                ) {
-                    Text(
-                        text = song.durationFormatted,
-                        color = Color.White,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                if (song.durationFormatted.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(6.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color(0xDD000000))
+                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            text = song.durationFormatted,
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
 
                 if (isDownloaded) {
@@ -594,14 +612,27 @@ fun GridVideoCard(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.weight(1f)
                     ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.rahma_avatar),
-                            contentDescription = channelDisplay,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(20.dp)
-                                .clip(CircleShape)
-                        )
+                        if (resolvedAvatar != null) {
+                            AsyncImage(
+                                model = resolvedAvatar,
+                                contentDescription = channelDisplay,
+                                contentScale = ContentScale.Crop,
+                                placeholder = painterResource(id = R.drawable.rahma_avatar),
+                                error = painterResource(id = R.drawable.rahma_avatar),
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                            )
+                        } else {
+                            Image(
+                                painter = painterResource(id = R.drawable.rahma_avatar),
+                                contentDescription = channelDisplay,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                            )
+                        }
                         Spacer(modifier = Modifier.width(5.dp))
                         if (isOfficial) {
                             Icon(
@@ -632,6 +663,26 @@ fun GridVideoCard(
                             modifier = Modifier.size(16.dp)
                         )
                     }
+                }
+
+                val gridSourceLabel = RahmaCatalog.displayMediaSourceLabel(song, customLinkDomains)
+                Spacer(modifier = Modifier.height(4.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(customTheme.surfaceVariant)
+                        .border(0.5.dp, YouTubeGold.copy(alpha = 0.35f), RoundedCornerShape(5.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                        .testTag("grid_source_badge_${song.id}")
+                ) {
+                    Text(
+                        text = "المصدر: $gridSourceLabel",
+                        color = YouTubeGold,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
 
                 if (showLinkBadge && !resolvedLink.isNullOrBlank()) {

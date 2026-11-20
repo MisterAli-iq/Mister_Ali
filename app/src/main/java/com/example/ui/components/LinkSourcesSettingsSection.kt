@@ -22,13 +22,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PlayCircle
-import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -36,11 +37,13 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +58,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.remote.LinkValidator
 import com.example.model.AppSettings
 import com.example.model.LinkSourceConfig
 import com.example.model.LinkSourceType
@@ -81,6 +85,8 @@ fun LinkSourcesSettingsSection(
 ) {
     var expandedSourceKey by remember { mutableStateOf<String?>(null) }
     var customDomainInput by remember { mutableStateOf("") }
+    var editingUrlSource by remember { mutableStateOf<LinkSourceType?>(null) }
+    var editingUrlText by remember { mutableStateOf("") }
 
     Column(
         modifier = modifier
@@ -101,7 +107,7 @@ fun LinkSourcesSettingsSection(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "الكل (تفعيل جميع المصادر الـ 12)",
+                            text = "الكل (تفعيل المصادر: يوتيوب، تيليجرام، إنستغرام)",
                             color = customTheme.textPrimary,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold
@@ -127,10 +133,12 @@ fun LinkSourcesSettingsSection(
                 HorizontalDivider(color = customTheme.border, thickness = 0.5.dp)
                 Spacer(modifier = Modifier.height(8.dp))
 
-                // All 12 Independent Source Cards + OTHER
-                LinkSourceType.entries.forEachIndexed { idx, source ->
+                // Supported Official Source Cards: YouTube, Telegram, Instagram (Custom Link sits separately below)
+                val platformSources = LinkSourceType.supportedPlatforms
+                platformSources.forEachIndexed { idx, source ->
                     val cfg = settings.configFor(source)
                     val isExpanded = expandedSourceKey == source.key
+                    val effectiveSourceUrl = cfg.effectiveUrl(source)
 
                     Column(
                         modifier = Modifier
@@ -144,13 +152,14 @@ fun LinkSourcesSettingsSection(
                                 shape = RoundedCornerShape(10.dp)
                             )
                             .padding(horizontal = 10.dp, vertical = 8.dp)
+                            .testTag("link_source_card_${source.key.lowercase()}")
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = if (source == LinkSourceType.OTHER) Icons.Default.Public else Icons.Default.PlayCircle,
+                                imageVector = Icons.Default.PlayCircle,
                                 contentDescription = null,
                                 tint = if (cfg.enabled) YouTubeGold else customTheme.textSecondary,
                                 modifier = Modifier.size(20.dp)
@@ -204,6 +213,64 @@ fun LinkSourcesSettingsSection(
                             )
                         }
 
+                        // Pinned Source URL + Edit URL button
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Link,
+                                    contentDescription = null,
+                                    tint = YouTubeGold,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = effectiveSourceUrl.ifBlank { "لم يتم تحديد رابط" },
+                                    color = if (cfg.customUrl.isNotBlank()) YouTubeGold else customTheme.textSecondary,
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(customTheme.background)
+                                    .border(0.7.dp, accentHex.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        editingUrlSource = source
+                                        editingUrlText = effectiveSourceUrl
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .testTag("link_source_edit_url_${source.key.lowercase()}")
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Default.Edit,
+                                        contentDescription = "تعديل رابط ${source.titleArabic}",
+                                        tint = accentHex,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "تعديل الرابط",
+                                        color = customTheme.textPrimary,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+
                         AnimatedVisibility(visible = isExpanded) {
                             PerSourceOptionsPanel(
                                 config = cfg,
@@ -214,7 +281,7 @@ fun LinkSourcesSettingsSection(
                         }
                     }
 
-                    if (idx < LinkSourceType.entries.lastIndex) {
+                    if (idx < platformSources.lastIndex) {
                         Spacer(modifier = Modifier.height(2.dp))
                     }
                 }
@@ -384,6 +451,92 @@ fun LinkSourcesSettingsSection(
                 }
             }
         }
+    }
+
+    editingUrlSource?.let { source ->
+        val currentCfg = settings.configFor(source)
+        AlertDialog(
+            onDismissRequest = { editingUrlSource = null },
+            containerColor = customTheme.surface,
+            title = {
+                Text(
+                    text = "تعديل رابط ${source.titleArabic}",
+                    color = customTheme.textPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
+                )
+            },
+            text = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "حدّد رابط القناة أو الحساب المثبت لهذا المصدر (مثال: Instagram أو TikTok):",
+                        color = customTheme.textSecondary,
+                        fontSize = 12.sp
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = editingUrlText,
+                        onValueChange = { editingUrlText = it },
+                        placeholder = {
+                            Text(
+                                text = source.defaultSourceUrl.ifBlank { "https://..." },
+                                color = customTheme.textSecondary,
+                                fontSize = 12.sp
+                            )
+                        },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = accentHex,
+                            unfocusedBorderColor = customTheme.border,
+                            focusedTextColor = customTheme.textPrimary,
+                            unfocusedTextColor = customTheme.textPrimary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("edit_source_url_input")
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            editingUrlText = source.defaultSourceUrl
+                            onUpdateSourceConfig(source, currentCfg.copy(customUrl = ""))
+                            editingUrlSource = null
+                        },
+                        modifier = Modifier.testTag("reset_source_url_button")
+                    ) {
+                        Text(
+                            text = "استعادة الرابط الرسمي الافتراضي",
+                            color = YouTubeGold,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = editingUrlText.trim()
+                        val normalized = if (trimmed.isBlank()) {
+                            ""
+                        } else {
+                            LinkValidator.sanitizeAndAutoCorrect(trimmed).ifBlank { trimmed }
+                        }
+                        onUpdateSourceConfig(source, currentCfg.copy(customUrl = normalized))
+                        editingUrlSource = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = accentHex),
+                    modifier = Modifier.testTag("save_source_url_button")
+                ) {
+                    Text("حفظ الرابط", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingUrlSource = null }) {
+                    Text("إلغاء", color = customTheme.textSecondary)
+                }
+            }
+        )
     }
 }
 

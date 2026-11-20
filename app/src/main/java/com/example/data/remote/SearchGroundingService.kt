@@ -1,6 +1,7 @@
 package com.example.data.remote
 
 import android.util.Log
+import com.example.model.AppSettings
 import com.example.model.LinkSourceType
 import com.google.firebase.Firebase
 import com.google.firebase.ai.ai
@@ -58,7 +59,7 @@ object SearchGroundingService {
                     "أنت باحث ذكي متخصص في الفنانة العراقية رحمة رياض (Rahma Riad) وقناتها الرسمية @RahmaRiad وحسابها الرسمي على إنستغرام instagram.com/rahmariadh (@rahmariadh)، " +
                         "وأغانيها وألبوماتها وحفلاتها ومهرجاناتها وبرامجها التلفزيونية وآخر أخبارها الفنية. " +
                         "استخدم أداة البحث في Google دائماً للحصول على أحدث المعلومات الموثوقة والتواريخ الحقيقية والروابط المباشرة. " +
-                        "أجب باللغة العربية بشكل مرتب وموجز ومباشر مع ذكر التفاصيل الحديثة والروابط أو الجهات الرسمية عند توفرها."
+                        "أجب باللغة العربية بشكل مرتب وموجز ومباشر مع ذكر اسم المصدر أو المنصة لكل نتيجة والروابط المباشرة عند توفرها."
                 )
             }
         )
@@ -66,33 +67,51 @@ object SearchGroundingService {
 
     fun buildSearchPrompt(
         rawQuery: String,
-        enabledSources: List<LinkSourceType> = LinkSourceType.twelvePlatforms
+        enabledSources: List<LinkSourceType> = LinkSourceType.twelvePlatforms,
+        customDomains: List<String> = emptyList()
     ): String {
         val cleaned = rawQuery.trim()
         val scopedPlatforms = enabledSources
             .filter { it != LinkSourceType.OTHER }
+        val customEnabled = LinkSourceType.OTHER in enabledSources && customDomains.isNotEmpty()
+        val customSuffix = if (customEnabled) " والمواقع المخصصة (${customDomains.joinToString("، ")})" else ""
         val scopeHint = when {
-            scopedPlatforms.isEmpty() || scopedPlatforms.size >= LinkSourceType.twelvePlatforms.size ->
+            (scopedPlatforms.isEmpty() && !customEnabled) ->
                 " (يشمل يوتيوب @RahmaRiad وإنستغرام instagram.com/rahmariadh والمصادر الرسمية)."
-            scopedPlatforms.size == 1 -> {
+            scopedPlatforms.size >= LinkSourceType.twelvePlatforms.size && !customEnabled ->
+                " (يشمل يوتيوب @RahmaRiad وإنستغرام instagram.com/rahmariadh والمصادر الرسمية)."
+            scopedPlatforms.size == 1 && !customEnabled -> {
                 val single = scopedPlatforms.first()
                 val extra = if (single == LinkSourceType.INSTAGRAM) " instagram.com/rahmariadh" else ""
                 " ركّز البحث حصرياً على مصدر: ${single.titleArabic} (${single.hostsSummary}$extra)."
             }
+            scopedPlatforms.isEmpty() && customEnabled ->
+                " ركّز البحث حصرياً على المواقع المحددة: ${customDomains.joinToString("، ")}."
             else ->
-                " ركّز البحث على المصادر المحددة فقط: ${scopedPlatforms.joinToString("، ") { "${it.titleArabic} (${it.hostsSummary})" }}."
+                " ركّز البحث حصرياً على المصادر المحددة فقط: ${scopedPlatforms.joinToString("، ") { "${it.titleArabic} (${it.hostsSummary})" }}$customSuffix."
         }
 
         if (cleaned.isBlank()) {
-            return "ما هي أحدث أغاني وحفلات ومنشورات وأخبار الفنانة رحمة رياض (@RahmaRiad و instagram.com/rahmariadh) مؤخراً؟ استخدم بحث Google لعرض أحدث النتائج الموثوقة.$scopeHint"
+            return "ما هي أحدث أغاني وحفلات ومنشورات وأخبار الفنانة رحمة رياض (@RahmaRiad و instagram.com/rahmariadh) مؤخراً؟ استخدم بحث Google لعرض أحدث النتائج الموثوقة مع ذكر المصدر.$scopeHint"
         }
         val mentionsArtist = cleaned.contains("رحمة") ||
             cleaned.contains("rahma", ignoreCase = true) ||
             cleaned.contains("@rahmariad", ignoreCase = true)
         return if (mentionsArtist) {
-            "ابحث في Google وقدّم معلومات محدثة ودقيقة ونتائج قريبة وذات صلة حول: \"$cleaned\" مع إبراز التواريخ والأعمال والروابط المباشرة.$scopeHint"
+            "ابحث في Google وقدّم معلومات محدثة ودقيقة ونتائج قريبة وذات صلة حول: \"$cleaned\" مع إبراز التواريخ والأعمال وذكر المصدر والرابط المباشر.$scopeHint"
         } else {
-            "ابحث في Google وقدّم معلومات محدثة ودقيقة ونتائج قريبة وذات صلة عن الفنانة رحمة رياض (@RahmaRiad) فيما يخص: \"$cleaned\" (مثل الأغنية، الحفل، الملحن/الشاعر، تاريخ الإصدار، أو المقابلات الرسمية).$scopeHint"
+            "ابحث في Google وقدّم معلومات محدثة ودقيقة ونتائج قريبة وذات صلة عن الفنانة رحمة رياض (@RahmaRiad) فيما يخص: \"$cleaned\" (مثل الأغنية، الحفل، الملحن/الشاعر، تاريخ الإصدار، أو المقابلات الرسمية) مع ذكر المصدر.$scopeHint"
+        }
+    }
+
+    fun filterGroundedSourcesBySettings(
+        sources: List<GroundedWebSource>,
+        settings: AppSettings
+    ): List<GroundedWebSource> {
+        if (settings.allLinkSourcesEnabled) return sources
+        return sources.filter { src ->
+            val detection = LinkValidator.detectSource(src.uri, settings.customLinkDomains)
+            LinkValidator.isSourceEnabledInSettings(detection, settings)
         }
     }
 
@@ -119,12 +138,14 @@ object SearchGroundingService {
 
     fun streamGroundedSearch(
         rawQuery: String,
-        enabledSources: List<LinkSourceType> = LinkSourceType.twelvePlatforms
+        enabledSources: List<LinkSourceType> = LinkSourceType.twelvePlatforms,
+        customDomains: List<String> = emptyList(),
+        settings: AppSettings? = null
     ): Flow<GroundedSearchUiState> = flow {
         val displayQuery = rawQuery.trim().ifBlank { "أحدث أخبار وأعمال رحمة رياض @RahmaRiad" }
         emit(GroundedSearchUiState.Loading(displayQuery))
 
-        val prompt = buildSearchPrompt(displayQuery, enabledSources)
+        val prompt = buildSearchPrompt(displayQuery, enabledSources, customDomains)
         val accumulatedText = StringBuilder()
         var capturedQueries: List<String> = emptyList()
         var capturedSources: List<GroundedWebSource> = emptyList()
@@ -140,7 +161,13 @@ object SearchGroundingService {
                     if (metadata != null) {
                         val (queries, sources) = extractGroundingData(metadata)
                         if (queries.isNotEmpty()) capturedQueries = queries
-                        if (sources.isNotEmpty()) capturedSources = sources
+                        if (sources.isNotEmpty()) {
+                            capturedSources = if (settings != null) {
+                                filterGroundedSourcesBySettings(sources, settings)
+                            } else {
+                                sources
+                            }
+                        }
                     }
                     if (accumulatedText.isNotBlank() || capturedSources.isNotEmpty()) {
                         emit(
