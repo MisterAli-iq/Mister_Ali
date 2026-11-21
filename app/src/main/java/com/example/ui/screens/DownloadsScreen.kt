@@ -115,6 +115,13 @@ import com.example.data.local.RealMediaThumbnail
 import com.example.model.LocalMediaDisplayMode
 import com.example.ui.components.LocalMediaHub
 
+private enum class LibrarySubTab {
+    LOCAL_MEDIA,
+    DOWNLOADS,
+    PLAYLISTS,
+    HISTORY
+}
+
 @Composable
 fun DownloadsScreen(
     downloads: List<DownloadedMedia>,
@@ -165,14 +172,16 @@ fun DownloadsScreen(
 
     val topTabs = remember(downloads.size, playlists.size, recentPlayed.size, localFiles.size, showLocalFiles) {
         buildList {
-            add("سجل الاستماع (${recentPlayed.size})")
-            add("التنزيلات (${downloads.size})")
-            add("قوائم التشغيل (${playlists.size})")
             if (showLocalFiles) {
-                add("الوسائط المحلية (${localFiles.size})")
+                add(LibrarySubTab.LOCAL_MEDIA to "الوسائط المحلية (${localFiles.size})")
             }
+            add(LibrarySubTab.DOWNLOADS to "التنزيلات (${downloads.size})")
+            add(LibrarySubTab.PLAYLISTS to "قوائم التشغيل (${playlists.size})")
+            add(LibrarySubTab.HISTORY to "سجل المشاهدة (${recentPlayed.size})")
         }
     }
+    val safeSelectedTab = selectedTopTab.coerceIn(0, (topTabs.size - 1).coerceAtLeast(0))
+    val activeSubTab = topTabs.getOrNull(safeSelectedTab)?.first ?: LibrarySubTab.HISTORY
 
     Column(
         modifier = modifier
@@ -249,13 +258,13 @@ fun DownloadsScreen(
             }
         }
 
-        // Top Navigation Tabs: Recent 20 | Downloads | Playlists | Local
+        // Top Navigation Tabs: Local Media | Downloads | Playlists | Watch History
         TabRow(
-            selectedTabIndex = selectedTopTab.coerceAtMost(topTabs.size - 1),
+            selectedTabIndex = safeSelectedTab,
             containerColor = customTheme.background,
             contentColor = Color.White,
             indicator = { tabPositions ->
-                val safeIndex = selectedTopTab.coerceAtMost(tabPositions.size - 1)
+                val safeIndex = safeSelectedTab.coerceAtMost((tabPositions.size - 1).coerceAtLeast(0))
                 TabRowDefaults.SecondaryIndicator(
                     Modifier.tabIndicatorOffset(tabPositions[safeIndex]),
                     color = YouTubeRed
@@ -263,17 +272,17 @@ fun DownloadsScreen(
             },
             divider = {}
         ) {
-            topTabs.forEachIndexed { index, title ->
+            topTabs.forEachIndexed { index, (_, title) ->
                 Tab(
-                    selected = selectedTopTab == index,
+                    selected = safeSelectedTab == index,
                     onClick = { onSelectTopTab(index) },
                     modifier = Modifier.testTag("library_tab_$index"),
                     text = {
                         Text(
                             text = title,
-                            color = if (selectedTopTab == index) customTheme.textPrimary else customTheme.textSecondary,
+                            color = if (safeSelectedTab == index) customTheme.textPrimary else customTheme.textSecondary,
                             fontSize = 11.sp,
-                            fontWeight = if (selectedTopTab == index) FontWeight.Bold else FontWeight.Normal,
+                            fontWeight = if (safeSelectedTab == index) FontWeight.Bold else FontWeight.Normal,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -285,9 +294,9 @@ fun DownloadsScreen(
         Spacer(modifier = Modifier.height(10.dp))
 
         // TAB CONTENT
-        when (selectedTopTab) {
-            // TAB 1: DOWNLOADS
-            1 -> {
+        when (activeSubTab) {
+            // DOWNLOADS
+            LibrarySubTab.DOWNLOADS -> {
                 // Storage & Download Settings Summary Strip
                 Card(
                     modifier = Modifier
@@ -676,8 +685,8 @@ fun DownloadsScreen(
                 }
             }
 
-            // TAB 2: CUSTOM PLAYLISTS (قوائم التشغيل)
-            2 -> {
+            // CUSTOM PLAYLISTS (قوائم التشغيل)
+            LibrarySubTab.PLAYLISTS -> {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -931,8 +940,8 @@ fun DownloadsScreen(
                 }
             }
 
-            // TAB 0: RECENT PLAYED (سجل الاستماع الفوري - آخر 20 عملاً)
-            0 -> {
+            // WATCH / LISTENING HISTORY (سجل المشاهدة الفوري - آخر 20 عملاً)
+            LibrarySubTab.HISTORY -> {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1169,8 +1178,8 @@ fun DownloadsScreen(
                 }
             }
 
-            // TAB 3: LOCAL DEVICE MEDIA ("الوسائط المحلية")
-            3 -> {
+            // LOCAL DEVICE MEDIA ("الوسائط المحلية")
+            LibrarySubTab.LOCAL_MEDIA -> {
                 LocalMediaHub(
                     localFiles = localFiles,
                     grantedFolderUris = grantedFolderUris,

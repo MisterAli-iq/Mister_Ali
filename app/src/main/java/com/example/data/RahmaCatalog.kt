@@ -2,6 +2,7 @@ package com.example.data
 
 import com.example.data.remote.LinkValidator
 import com.example.model.AppSettings
+import com.example.model.LinkSourceType
 import com.example.model.RahmaReel
 import com.example.model.ReelFilter
 import com.example.model.Song
@@ -61,17 +62,21 @@ object RahmaCatalog {
         if (song.id.startsWith("local_") || url.startsWith("content://") || url.startsWith("file://")) {
             return settings.showLocalDeviceFiles && settings.showLocalMediaInHomeFeed
         }
-        if (settings.allLinkSourcesEnabled) return true
+        if (settings.allLinkSourcesEnabled && settings.customSourceConfig.enabled) return true
         if (url.isNotBlank()) {
             val detection = LinkValidator.detectSource(url, settings.customLinkDomains)
             return LinkValidator.isSourceEnabledInSettings(detection, settings)
         }
         val inferredType = inferSourceTypeFromMetadata(song.sourcePlatform, song.channelHandle)
-        return settings.configFor(inferredType).enabled
+        return if (inferredType == LinkSourceType.OTHER) {
+            settings.externalLinksConfig.enabled
+        } else {
+            settings.configFor(inferredType).enabled
+        }
     }
 
     fun filterByEnabledSources(songs: List<Song>, settings: AppSettings): List<Song> {
-        if (settings.allLinkSourcesEnabled && settings.showLocalDeviceFiles) return songs
+        if (settings.allLinkSourcesEnabled && settings.customSourceConfig.enabled && settings.showLocalDeviceFiles && settings.showLocalMediaInHomeFeed) return songs
         return songs.filter { matchesEnabledSources(it, settings) }
     }
 
@@ -93,22 +98,26 @@ object RahmaCatalog {
     }
 
     fun matchesEnabledSources(reel: RahmaReel, settings: AppSettings): Boolean {
-        if (settings.allLinkSourcesEnabled) return true
         val url = reel.sourceUrl.takeIf { it.isNotBlank() }
             ?: if (reel.youtubeVideoId.isNotBlank()) "https://www.youtube.com/watch?v=${reel.youtubeVideoId}" else ""
         if (url.startsWith("content://") || url.startsWith("file://")) {
             return settings.showLocalDeviceFiles
         }
+        if (settings.allLinkSourcesEnabled && settings.customSourceConfig.enabled) return true
         if (url.isNotBlank()) {
             val detection = LinkValidator.detectSource(url, settings.customLinkDomains)
             return LinkValidator.isSourceEnabledInSettings(detection, settings)
         }
         val inferredType = inferSourceTypeFromMetadata(reel.platformLabel, reel.channelHandle)
-        return settings.configFor(inferredType).enabled
+        return if (inferredType == LinkSourceType.OTHER) {
+            settings.externalLinksConfig.enabled
+        } else {
+            settings.configFor(inferredType).enabled
+        }
     }
 
     fun filterReelsByEnabledSources(reels: List<RahmaReel>, settings: AppSettings): List<RahmaReel> {
-        if (settings.allLinkSourcesEnabled) return reels
+        if (settings.allLinkSourcesEnabled && settings.customSourceConfig.enabled && settings.showLocalDeviceFiles) return reels
         return reels.filter { matchesEnabledSources(it, settings) }
     }
 
@@ -563,6 +572,31 @@ object RahmaCatalog {
         }
     }
 
+    fun mergeCategoryTagSearch(
+        categoryLocalSongs: List<Song>,
+        remoteSongs: List<Song>,
+        query: String
+    ): List<Song> {
+        val combined = linkedMapOf<String, Song>()
+        fun keyFor(song: Song): String = song.youtubeVideoId.takeIf { it.isNotBlank() } ?: song.id
+
+        for (song in categoryLocalSongs) {
+            combined[keyFor(song)] = song
+        }
+        for (song in remoteSongs) {
+            val k = keyFor(song)
+            if (!combined.containsKey(k)) {
+                combined[k] = song
+            }
+        }
+        val normQuery = normalizeArabic(query)
+        val tokens = normQuery.split(Regex("\\s+")).filter { it.isNotBlank() }
+        return combined.values.sortedByDescending { song ->
+            computeSearchRelevanceScore(song, normQuery, tokens) +
+                if (isOfficialRahmaChannel(song)) 10 else 0
+        }
+    }
+
     fun filterReels(
         reels: List<RahmaReel>,
         filter: ReelFilter,
@@ -583,5 +617,78 @@ object RahmaCatalog {
             ReelFilter.IMPORTED -> reels.filter { it.isUserImported }
             ReelFilter.SAVED -> reels.filter { savedIds.contains(it.id) }
         }
+    }
+
+    fun filterReelsBySource(
+        reels: List<RahmaReel>,
+        source: LinkSourceType?
+    ): List<RahmaReel> {
+        if (source == null) return reels
+        return reels.filter { reel ->
+            val detected = LinkValidator.detectSource(reel.sourceUrl).sourceType
+            val labelLower = reel.platformLabel.lowercase()
+            when (source) {
+                LinkSourceType.YOUTUBE -> detected == LinkSourceType.YOUTUBE ||
+                    reel.youtubeVideoId.isNotBlank() ||
+                    labelLower.contains("يوتيوب") ||
+                    labelLower.contains("youtube") ||
+                    labelLower.contains("رحمة رياض الرسمية")
+                LinkSourceType.TELEGRAM -> detected == LinkSourceType.TELEGRAM ||
+                    labelLower.contains("تيليجرام") ||
+                    labelLower.contains("تليجرام") ||
+                    labelLower.contains("تلكرام") ||
+                    labelLower.contains("telegram")
+                LinkSourceType.INSTAGRAM -> detected == LinkSourceType.INSTAGRAM ||
+                    labelLower.contains("انستغرام") ||
+                    labelLower.contains("إنستغرام") ||
+                    labelLower.contains("instagram")
+                LinkSourceType.SOUNDCLOUD -> detected == LinkSourceType.SOUNDCLOUD ||
+                    labelLower.contains("ساوند") ||
+                    labelLower.contains("soundcloud")
+                LinkSourceType.TIKTOK -> detected == LinkSourceType.TIKTOK ||
+                    labelLower.contains("تيك توك") ||
+                    labelLower.contains("tiktok")
+                else -> detected == source
+            }
+        }
+    }
+
+    fun searchReels(reels: List<RahmaReel>, query: String): List<RahmaReel> {
+        if (query.isBlank()) return reels
+        val normQuery = normalizeArabic(query)
+        val tokens = normQuery.split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (tokens.isEmpty()) return reels
+
+        return reels.mapNotNull { reel ->
+            val normTitle = normalizeArabic(reel.title)
+            val normSong = normalizeArabic(reel.songTitle)
+            val normMeta = normalizeArabic("${reel.platformLabel} ${reel.channelHandle} ${reel.tags.joinToString(" ")}")
+
+            var score = 0
+            if (normTitle == normQuery || normSong == normQuery) {
+                score += 2000
+            } else if (normTitle.startsWith(normQuery) || normSong.startsWith(normQuery)) {
+                score += 1200
+            } else if (normTitle.contains(normQuery) || normSong.contains(normQuery)) {
+                score += 700
+            }
+
+            val matchedTitleTokens = tokens.count { t -> normTitle.contains(t) || normSong.contains(t) }
+            if (matchedTitleTokens > 0) {
+                score += matchedTitleTokens * 150
+                if (matchedTitleTokens == tokens.size) score += 300
+            }
+
+            if (normMeta.contains(normQuery)) {
+                score += 200
+            } else {
+                val matchedMetaTokens = tokens.count { normMeta.contains(it) }
+                score += matchedMetaTokens * 50
+            }
+
+            if (score > 0) reel to score else null
+        }
+            .sortedByDescending { it.second }
+            .map { it.first }
     }
 }

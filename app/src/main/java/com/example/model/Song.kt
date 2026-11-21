@@ -13,6 +13,17 @@ enum class SongCategory(val displayName: String) {
     val titleArabic: String
         get() = displayName
 
+    fun searchTagQuery(globalOpenSearch: Boolean = false): String? = when (this) {
+        ALL -> null
+        FEATURED -> if (globalOpenSearch) "أغاني مميزة" else "أغاني مميزة للفنانة رحمة رياض"
+        LATEST -> if (globalOpenSearch) "أحدث الأعمال والأغاني" else "أحدث أعمال الفنانة رحمة رياض"
+        CONCERTS -> if (globalOpenSearch) "حفلات ومهرجانات" else "حفلات الفنانة رحمة رياض"
+        MUSIC_VIDEO -> if (globalOpenSearch) "فيديو كليب" else "فيديو كليب الفنانة رحمة رياض"
+        REELS -> if (globalOpenSearch) "ريلز وشورتس" else "ريلز وشورتس الفنانة رحمة رياض"
+        IMPORTED -> null
+        LOCAL_MEDIA -> null
+    }
+
     companion object {
         fun fromStoredName(raw: String?): SongCategory {
             if (raw.isNullOrBlank()) return LATEST

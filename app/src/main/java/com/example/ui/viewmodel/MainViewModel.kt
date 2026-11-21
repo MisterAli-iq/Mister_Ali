@@ -881,15 +881,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ): List<Song> {
         val catFiltered = RahmaCatalog.filterByCategory(allSongs, category)
         val scopedLocal = RahmaCatalog.filterByEnabledSources(catFiltered, settings)
-        val searched = if (query.isBlank()) {
-            scopedLocal
-        } else {
-            val remoteFiltered = if (category == SongCategory.ALL) {
-                RahmaCatalog.filterByEnabledSources(smartRemoteSongs, settings)
-            } else {
-                emptyList()
+        val isCategorySearchTag = query.isNotBlank() &&
+            query.trim() == category.searchTagQuery(settings.globalOpenSearchEnabled)
+        val searched = when {
+            query.isBlank() -> scopedLocal
+            isCategorySearchTag -> {
+                val remoteFiltered = RahmaCatalog.filterByEnabledSources(smartRemoteSongs, settings)
+                RahmaCatalog.mergeCategoryTagSearch(scopedLocal, remoteFiltered, query)
             }
-            RahmaCatalog.mergeAndRankSmartSearch(scopedLocal, remoteFiltered, query)
+            else -> {
+                val remoteFiltered = if (category == SongCategory.ALL) {
+                    RahmaCatalog.filterByEnabledSources(smartRemoteSongs, settings)
+                } else {
+                    emptyList()
+                }
+                RahmaCatalog.mergeAndRankSmartSearch(scopedLocal, remoteFiltered, query)
+            }
         }
         val sourceScoped = RahmaCatalog.filterBySourceType(searched, sourceFilter, settings.customLinkDomains)
         val balanced = if (sortOption == SongSortOption.DEFAULT) {
@@ -955,18 +962,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 currentTab = ScreenTab.DOWNLOADS,
-                selectedLibraryTab = 3
+                selectedLibraryTab = 0
             )
         }
         scanDeviceMedia(silent = true)
     }
 
     fun selectCategory(category: SongCategory) {
+        val currentSettings = _uiState.value.settings
+        val tagQuery = category.searchTagQuery(currentSettings.globalOpenSearchEnabled)
+        smartSearchJob?.cancel()
+        if (tagQuery == null) {
+            _uiState.update { current ->
+                current.copy(
+                    selectedCategory = category,
+                    searchQuery = "",
+                    isSearchingOnline = false,
+                    smartSearchResults = emptyList(),
+                    songs = applyFilterAndSearch(current.allSongs, emptyList(), category, "", current.settings)
+                )
+            }
+            return
+        }
+
         _uiState.update { current ->
             current.copy(
                 selectedCategory = category,
-                songs = applyFilterAndSearch(current.allSongs, current.smartSearchResults, category, current.searchQuery, current.settings)
+                searchQuery = tagQuery,
+                isSearchingOnline = true,
+                smartSearchResults = emptyList(),
+                songs = applyFilterAndSearch(current.allSongs, emptyList(), category, tagQuery, current.settings)
             )
+        }
+        smartSearchJob = viewModelScope.launch {
+            executeSmartSearch(tagQuery)
         }
     }
 
@@ -978,12 +1007,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             smartSearchJob?.cancel()
             groundedSearchJob?.cancel()
             _uiState.update { current ->
+                val wasTagSearch = current.selectedCategory.searchTagQuery(current.settings.globalOpenSearchEnabled) != null &&
+                    current.searchQuery.trim() == current.selectedCategory.searchTagQuery(current.settings.globalOpenSearchEnabled)
+                val nextCategory = if (wasTagSearch) SongCategory.ALL else current.selectedCategory
                 current.copy(
+                    selectedCategory = nextCategory,
                     searchQuery = "",
                     isSearchingOnline = false,
                     smartSearchResults = emptyList(),
                     groundedSearchState = GroundedSearchUiState.Idle,
-                    songs = applyFilterAndSearch(current.allSongs, emptyList(), current.selectedCategory, "", current.settings)
+                    songs = applyFilterAndSearch(current.allSongs, emptyList(), nextCategory, "", current.settings)
                 )
             }
         } else {
@@ -1025,8 +1058,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun runGroundedSearch(query: String = _uiState.value.searchQuery) {
-        val targetQuery = query.trim().ifBlank { "أحدث أغاني وحفلات وأخبار رحمة رياض @RahmaRiad" }
         val currentSettings = _uiState.value.settings
+        if (!currentSettings.aiSearchEnabled) {
+            dismissGroundedSearch()
+            return
+        }
+        val targetQuery = query.trim().ifBlank {
+            if (currentSettings.globalOpenSearchEnabled) {
+                "أحدث الأغاني والفيديوهات الرائجة اليوم"
+            } else {
+                "أحدث أغاني وحفلات وأخبار رحمة رياض @RahmaRiad"
+            }
+        }
         val enabledTypes = LinkSourceType.entries.filter { currentSettings.configFor(it).enabled }
         groundedSearchJob?.cancel()
         groundedSearchJob = viewModelScope.launch {
@@ -1797,11 +1840,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun enableLinkSourceNow(detection: LinkSourceDetection) {
-        if (detection.isCustomDomainMatch) {
-            val current = _uiState.value.settings.customSourceConfig
-            settingsManager.updateCustomSourceConfig(current.copy(enabled = true))
-        } else {
-            settingsManager.setLinkSourceEnabled(detection.sourceType, true)
+        when {
+            detection.isCustomDomainMatch -> {
+                val current = _uiState.value.settings.customSourceConfig
+                settingsManager.updateCustomSourceConfig(current.copy(enabled = true))
+            }
+            detection.sourceType == LinkSourceType.OTHER -> {
+                val current = _uiState.value.settings.externalLinksConfig
+                settingsManager.updateExternalLinksConfig(current.copy(enabled = true))
+            }
+            else -> {
+                settingsManager.setLinkSourceEnabled(detection.sourceType, true)
+            }
         }
         showSnackbar("تم تفعيل مصدر «${detection.sourceLabelArabic}» ✅")
         val candidate = _uiState.value.linkCheckState.correctedUrl.ifBlank {
@@ -2366,6 +2416,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun applyAllSettings(newSettings: AppSettings) {
         settingsManager.applyAllSettings(newSettings)
         applyExoPlayerSettings(newSettings)
+        if (!newSettings.aiSearchEnabled) {
+            dismissGroundedSearch()
+        }
         showSnackbar("تم حفظ الإعدادات وتطبيقها فوراً ✅")
     }
 
@@ -2478,6 +2531,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateShowReelsCount(show: Boolean) {
         settingsManager.updateShowReelsCount(show)
         showSnackbar(if (show) "تم تفعيل عرض عدد الريلزات 🔢" else "تم إخفاء قراءة عدد الريلزات")
+    }
+
+    fun updateAiSearchEnabled(enabled: Boolean) {
+        settingsManager.updateAiSearchEnabled(enabled)
+        if (!enabled) {
+            dismissGroundedSearch()
+        }
+        showSnackbar(if (enabled) "تم تفعيل البحث بالذكاء الاصطناعي ✨" else "تم إيقاف وإخفاء البحث بالذكاء الاصطناعي")
     }
 
     private fun registerLocalMediaObservers(grantedFolders: Set<String>) {

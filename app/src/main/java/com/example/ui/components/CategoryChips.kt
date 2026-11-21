@@ -7,11 +7,17 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -24,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.SongCategory
 import com.example.ui.theme.LocalCustomTheme
+import com.example.ui.theme.YouTubeGold
 
 @Composable
 fun CategoryChips(
@@ -55,6 +62,7 @@ fun CategoryChips(
 
         visibleCategories.forEach { category ->
             val isSelected = category == selectedCategory
+            val isSearchTag = category.searchTagQuery() != null
             val bgColor = if (isSelected) {
                 if (customTheme.isDark) Color.White else Color(0xFF141414)
             } else {
@@ -81,12 +89,23 @@ fun CategoryChips(
                     .testTag("category_chip_${category.name.lowercase()}"),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = category.displayName,
-                    color = textColor,
-                    fontSize = 13.sp,
-                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isSearchTag) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = null,
+                            tint = if (isSelected) textColor else YouTubeGold,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                    }
+                    Text(
+                        text = category.displayName,
+                        color = textColor,
+                        fontSize = 13.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                    )
+                }
             }
         }
 

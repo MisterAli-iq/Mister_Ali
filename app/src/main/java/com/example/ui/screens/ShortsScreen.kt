@@ -41,12 +41,16 @@ import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.ChatBubble
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -54,6 +58,7 @@ import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Verified
@@ -61,6 +66,8 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -92,9 +99,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -112,6 +121,7 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.RahmaCatalog
 import com.example.data.remote.MediaStreamResolver
+import com.example.model.LinkSourceType
 import com.example.model.PreferredQuality
 import com.example.model.RahmaReel
 import com.example.model.ReelComment
@@ -136,6 +146,18 @@ fun ShortsScreen(
     preferredQuality: PreferredQuality = PreferredQuality.HIGH,
     videoAspectMode: VideoAspectMode = VideoAspectMode.CROP,
     likedReelIds: Set<String> = emptySet(),
+    enabledSources: List<LinkSourceType> = LinkSourceType.supportedPlatforms,
+    hideCategoriesBar: Boolean = false,
+    hiddenCategories: Set<ReelFilter> = emptySet(),
+    showSourceFilterButton: Boolean = true,
+    showSearchButton: Boolean = true,
+    showAutoScrollButton: Boolean = true,
+    showHideControlsButton: Boolean = true,
+    showLikeButton: Boolean = true,
+    showCommentButton: Boolean = true,
+    showShareButton: Boolean = true,
+    showSaveButton: Boolean = true,
+    showExternalLinkButton: Boolean = true,
     onToggleLike: (String) -> Unit = {},
     onOpenExternalUrl: (String) -> Unit = {},
     observeComments: (String) -> Flow<List<ReelComment>>,
@@ -143,9 +165,14 @@ fun ShortsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val coroutineScope = rememberCoroutineScope()
 
     var selectedFilter by remember { mutableStateOf(ReelFilter.ALL) }
+    var selectedSourceFilter by remember { mutableStateOf<LinkSourceType?>(null) }
+    var showSourceFilterMenu by remember { mutableStateOf(false) }
+    var isSearchOpen by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
     val savedReels = remember { mutableStateMapOf<String, Boolean>() }
     var controlsHidden by remember { mutableStateOf(false) }
     var autoScrollEnabled by remember { mutableStateOf(false) }
@@ -154,9 +181,39 @@ fun ShortsScreen(
     val currentAutoScrollEnabled by rememberUpdatedState(autoScrollEnabled)
     val currentOnReelEnded by rememberUpdatedState(onReelEndedCallback)
 
+    LaunchedEffect(hideCategoriesBar, hiddenCategories) {
+        if (hideCategoriesBar || (selectedFilter != ReelFilter.ALL && selectedFilter in hiddenCategories)) {
+            selectedFilter = ReelFilter.ALL
+        }
+    }
+    LaunchedEffect(showSourceFilterButton) {
+        if (!showSourceFilterButton) {
+            selectedSourceFilter = null
+            showSourceFilterMenu = false
+        }
+    }
+    LaunchedEffect(showSearchButton) {
+        if (!showSearchButton) {
+            isSearchOpen = false
+            searchQuery = ""
+        }
+    }
+
+    val visibleCategories = remember(hiddenCategories) {
+        ReelFilter.entries.filter { it == ReelFilter.ALL || it !in hiddenCategories }
+    }
+
     val savedIdsSnapshot = savedReels.filterValues { it }.keys
-    val filteredReels = remember(reels, selectedFilter, savedIdsSnapshot.toList()) {
-        RahmaCatalog.filterReels(reels, selectedFilter, savedIdsSnapshot)
+    val filteredReels = remember(
+        reels,
+        selectedFilter,
+        selectedSourceFilter,
+        searchQuery,
+        savedIdsSnapshot.toList()
+    ) {
+        val byCategory = RahmaCatalog.filterReels(reels, selectedFilter, savedIdsSnapshot)
+        val bySource = RahmaCatalog.filterReelsBySource(byCategory, selectedSourceFilter)
+        RahmaCatalog.searchReels(bySource, searchQuery)
     }
 
     val reelExoPlayer = remember(context) {
@@ -284,11 +341,15 @@ fun ShortsScreen(
                         modifier = Modifier.size(64.dp)
                     )
                     Spacer(modifier = Modifier.height(14.dp))
+                    val hasActiveFilters = selectedFilter != ReelFilter.ALL ||
+                        selectedSourceFilter != null ||
+                        searchQuery.isNotBlank()
                     Text(
-                        text = if (selectedFilter == ReelFilter.ALL) {
-                            "لا توجد مقاطع ريلز حالياً"
-                        } else {
-                            "لا توجد مقاطع في فلتر «${selectedFilter.displayName}»"
+                        text = when {
+                            searchQuery.isNotBlank() -> "لا توجد مقاطع مطابقة للبحث «$searchQuery»"
+                            selectedSourceFilter != null -> "لا توجد مقاطع من مصدر «${selectedSourceFilter!!.titleArabic}»"
+                            selectedFilter != ReelFilter.ALL -> "لا توجد مقاطع في فلتر «${selectedFilter.displayName}»"
+                            else -> "لا توجد مقاطع ريلز حالياً"
                         },
                         color = Color.White,
                         fontSize = 18.sp,
@@ -297,7 +358,7 @@ fun ShortsScreen(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = if (selectedFilter == ReelFilter.ALL) {
+                        text = if (!hasActiveFilters) {
                             "سيتم عرض جميع مقاطع الريلز الحقيقية لرحمة رياض هنا فور توفرها أو إضافتها من قسم الإدارة في الإعدادات."
                         } else {
                             "يمكنك العودة لعرض جميع المقاطع القصيرة."
@@ -307,10 +368,14 @@ fun ShortsScreen(
                         textAlign = TextAlign.Center,
                         lineHeight = 19.sp
                     )
-                    if (selectedFilter != ReelFilter.ALL) {
+                    if (hasActiveFilters) {
                         Spacer(modifier = Modifier.height(20.dp))
                         Button(
-                            onClick = { selectedFilter = ReelFilter.ALL },
+                            onClick = {
+                                selectedFilter = ReelFilter.ALL
+                                selectedSourceFilter = null
+                                searchQuery = ""
+                            },
                             colors = ButtonDefaults.buttonColors(containerColor = YouTubeRed),
                             shape = RoundedCornerShape(24.dp),
                             modifier = Modifier.testTag("reset_reel_filter_button")
@@ -321,7 +386,7 @@ fun ShortsScreen(
                 }
             }
         } else {
-            key(selectedFilter) {
+            key(selectedFilter, selectedSourceFilter, searchQuery) {
                 val pagerState = rememberPagerState(initialPage = 0, pageCount = { filteredReels.size })
                 var activeCommentReel by remember { mutableStateOf<RahmaReel?>(null) }
                 var newCommentText by remember { mutableStateOf("") }
@@ -675,13 +740,14 @@ fun ShortsScreen(
 
                                     Spacer(modifier = Modifier.width(6.dp))
 
-                                    if (reel.sourceUrl.startsWith("http", ignoreCase = true)) {
+                                    if (showExternalLinkButton && reel.sourceUrl.startsWith("http", ignoreCase = true)) {
                                         Box(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(14.dp))
                                                 .background(Color(0x88000000))
                                                 .clickable { onOpenExternalUrl(reel.sourceUrl) }
                                                 .padding(horizontal = 7.dp, vertical = 4.dp)
+                                                .testTag("reel_external_link_button_${reel.id}")
                                         ) {
                                             Row(verticalAlignment = Alignment.CenterVertically) {
                                                 Icon(
@@ -749,121 +815,133 @@ fun ShortsScreen(
                                     animationSpec = tween(150),
                                     label = "like_scale"
                                 )
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(22.dp))
-                                        .background(Color(0x99121212))
-                                        .border(0.7.dp, Color(0x33FFFFFF), RoundedCornerShape(22.dp))
-                                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceEvenly
-                                ) {
-                                    // Like
+                                if (showLikeButton || showCommentButton || showShareButton || showSaveButton) {
                                     Row(
-                                        verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .clickable {
-                                                val willLike = !isLiked
-                                                onToggleLike(reel.id)
-                                                if (willLike) {
-                                                    showHeartPopup = true
-                                                    coroutineScope.launch {
-                                                        delay(700)
-                                                        showHeartPopup = false
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(22.dp))
+                                            .background(Color(0x99121212))
+                                            .border(0.7.dp, Color(0x33FFFFFF), RoundedCornerShape(22.dp))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceEvenly
+                                    ) {
+                                        // Like
+                                        if (showLikeButton) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(16.dp))
+                                                    .clickable {
+                                                        val willLike = !isLiked
+                                                        onToggleLike(reel.id)
+                                                        if (willLike) {
+                                                            showHeartPopup = true
+                                                            coroutineScope.launch {
+                                                                delay(700)
+                                                                showHeartPopup = false
+                                                            }
+                                                        }
                                                     }
-                                                }
+                                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                                                    .scale(heartScale)
+                                                    .testTag("reel_like_button_${reel.id}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                                    contentDescription = "إعجاب",
+                                                    tint = if (isLiked) YouTubeRed else Color.White,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = currentLikesCount.toString(),
+                                                    color = Color.White,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
                                             }
-                                            .padding(horizontal = 10.dp, vertical = 8.dp)
-                                            .scale(heartScale)
-                                            .testTag("reel_like_button_${reel.id}")
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                                            contentDescription = "إعجاب",
-                                            tint = if (isLiked) YouTubeRed else Color.White,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(
-                                            text = currentLikesCount.toString(),
-                                            color = Color.White,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
+                                        }
 
-                                    // Comments
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .clickable { activeCommentReel = reel }
-                                            .padding(horizontal = 10.dp, vertical = 8.dp)
-                                            .testTag("reel_comments_button_${reel.id}")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.ChatBubble,
-                                            contentDescription = "التعليقات",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(19.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(
-                                            text = "تعليق",
-                                            color = Color.White,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-
-                                    // Share
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .clickable {
-                                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                                    type = "text/plain"
-                                                    putExtra(
-                                                        Intent.EXTRA_TEXT,
-                                                        "شاهد مقطع '${reel.title}' في مشغل ✪Mister Ali:\n${reel.sourceUrl}"
-                                                    )
-                                                }
-                                                context.startActivity(Intent.createChooser(shareIntent, "مشاركة المقطع"))
+                                        // Comments
+                                        if (showCommentButton) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(16.dp))
+                                                    .clickable { activeCommentReel = reel }
+                                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                                                    .testTag("reel_comments_button_${reel.id}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.ChatBubble,
+                                                    contentDescription = "التعليقات",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(19.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = "تعليق",
+                                                    color = Color.White,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
                                             }
-                                            .padding(horizontal = 10.dp, vertical = 8.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Share,
-                                            contentDescription = "مشاركة",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(19.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(
-                                            text = "مشاركة",
-                                            color = Color.White,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
+                                        }
 
-                                    // Save
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .clickable { savedReels[reel.id] = !isSaved }
-                                            .padding(horizontal = 10.dp, vertical = 8.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isSaved) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                                            contentDescription = "حفظ",
-                                            tint = if (isSaved) YouTubeGold else Color.White,
-                                            modifier = Modifier.size(20.dp)
-                                        )
+                                        // Share
+                                        if (showShareButton) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(16.dp))
+                                                    .clickable {
+                                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                            type = "text/plain"
+                                                            putExtra(
+                                                                Intent.EXTRA_TEXT,
+                                                                "شاهد مقطع '${reel.title}' في مشغل ✪Mister Ali:\n${reel.sourceUrl}"
+                                                            )
+                                                        }
+                                                        context.startActivity(Intent.createChooser(shareIntent, "مشاركة المقطع"))
+                                                    }
+                                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                                                    .testTag("reel_share_button_${reel.id}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Share,
+                                                    contentDescription = "مشاركة",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(19.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = "مشاركة",
+                                                    color = Color.White,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+
+                                        // Save
+                                        if (showSaveButton) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(16.dp))
+                                                    .clickable { savedReels[reel.id] = !isSaved }
+                                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                                                    .testTag("reel_save_button_${reel.id}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (isSaved) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                                    contentDescription = "حفظ",
+                                                    tint = if (isSaved) YouTubeGold else Color.White,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1069,96 +1147,294 @@ fun ShortsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        // Auto-Scroll Toggle
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(if (autoScrollEnabled) YouTubeRed else Color(0x88000000))
-                                .border(
-                                    0.8.dp,
-                                    if (autoScrollEnabled) YouTubeGold else Color(0x55FFFFFF),
-                                    RoundedCornerShape(16.dp)
-                                )
-                                .clickable { autoScrollEnabled = !autoScrollEnabled }
-                                .padding(horizontal = 9.dp, vertical = 5.dp)
-                                .testTag("shorts_auto_scroll_toggle")
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                        // Small Search Button
+                        if (showSearchButton) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(
+                                        if (isSearchOpen || searchQuery.isNotBlank()) YouTubeRed else Color(0x88000000)
+                                    )
+                                    .border(
+                                        0.8.dp,
+                                        if (isSearchOpen || searchQuery.isNotBlank()) YouTubeGold else Color(0x55FFFFFF),
+                                        RoundedCornerShape(16.dp)
+                                    )
+                                    .clickable { isSearchOpen = !isSearchOpen }
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                                    .testTag("shorts_search_toggle_button")
+                            ) {
                                 Icon(
-                                    imageVector = Icons.Default.Autorenew,
-                                    contentDescription = "تمرير تلقائي",
-                                    tint = if (autoScrollEnabled) Color.White else YouTubeGold,
+                                    imageVector = Icons.Default.Search,
+                                    contentDescription = "بحث في المقاطع القصيرة",
+                                    tint = if (isSearchOpen || searchQuery.isNotBlank()) Color.White else YouTubeGold,
                                     modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = if (autoScrollEnabled) "تلقائي ✓" else "تمرير تلقائي",
-                                    color = Color.White,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold
                                 )
                             }
                         }
 
+                        // Auto-Scroll Toggle
+                        if (showAutoScrollButton) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(if (autoScrollEnabled) YouTubeRed else Color(0x88000000))
+                                    .border(
+                                        0.8.dp,
+                                        if (autoScrollEnabled) YouTubeGold else Color(0x55FFFFFF),
+                                        RoundedCornerShape(16.dp)
+                                    )
+                                    .clickable { autoScrollEnabled = !autoScrollEnabled }
+                                    .padding(horizontal = 9.dp, vertical = 5.dp)
+                                    .testTag("shorts_auto_scroll_toggle")
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Default.Autorenew,
+                                        contentDescription = "تمرير تلقائي",
+                                        tint = if (autoScrollEnabled) Color.White else YouTubeGold,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = if (autoScrollEnabled) "تلقائي ✓" else "تمرير تلقائي",
+                                        color = Color.White,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+
                         // Hide Controls Toggle
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(Color(0x88000000))
-                                .border(0.8.dp, Color(0x55FFFFFF), RoundedCornerShape(16.dp))
-                                .clickable { controlsHidden = true }
-                                .padding(horizontal = 9.dp, vertical = 5.dp)
-                                .testTag("shorts_hide_controls_button")
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Default.VisibilityOff,
-                                    contentDescription = "إخفاء الأزرار",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "إخفاء",
-                                    color = Color.White,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                        if (showHideControlsButton) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color(0x88000000))
+                                    .border(0.8.dp, Color(0x55FFFFFF), RoundedCornerShape(16.dp))
+                                    .clickable { controlsHidden = true }
+                                    .padding(horizontal = 9.dp, vertical = 5.dp)
+                                    .testTag("shorts_hide_controls_button")
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Default.VisibilityOff,
+                                        contentDescription = "إخفاء الأزرار",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "إخفاء",
+                                        color = Color.White,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
+                // Collapsible Small Search Input Bar
+                AnimatedVisibility(visible = showSearchButton && isSearchOpen) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = {
+                            Text(
+                                text = "ابحث عن مقطع قصير...",
+                                color = Color(0xFFBBBBBB),
+                                fontSize = 12.sp
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = null,
+                                tint = YouTubeGold,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        trailingIcon = {
+                            IconButton(
+                                onClick = {
+                                    if (searchQuery.isNotBlank()) {
+                                        searchQuery = ""
+                                    } else {
+                                        isSearchOpen = false
+                                    }
+                                },
+                                modifier = Modifier.testTag("shorts_search_clear_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Clear,
+                                    contentDescription = "مسح أو إغلاق البحث",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+                        shape = RoundedCornerShape(18.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = YouTubeGold,
+                            unfocusedBorderColor = Color(0x66FFFFFF),
+                            focusedContainerColor = Color(0xCC161616),
+                            unfocusedContainerColor = Color(0xAA141414),
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            cursorColor = YouTubeGold
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .testTag("shorts_search_input")
+                    )
+                }
 
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 12.dp),
+                if (showSourceFilterButton || !hideCategoriesBar) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(horizontal = 12.dp)
                         .testTag("shorts_filter_bar")
                 ) {
-                    items(ReelFilter.entries) { filter ->
-                        val isSelected = selectedFilter == filter
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(if (isSelected) YouTubeRed else Color(0x88141414))
-                                .border(
-                                    width = 0.8.dp,
-                                    color = if (isSelected) YouTubeGold.copy(alpha = 0.8f) else Color(0x55FFFFFF),
-                                    shape = RoundedCornerShape(16.dp)
+                    if (showSourceFilterButton) {
+                        Box {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(if (selectedSourceFilter != null) Color(0xCC221A05) else Color(0x99141414))
+                                    .border(
+                                        width = 0.8.dp,
+                                        color = if (selectedSourceFilter != null) YouTubeGold else Color(0x66FFFFFF),
+                                        shape = RoundedCornerShape(16.dp)
+                                    )
+                                    .clickable { showSourceFilterMenu = true }
+                                    .padding(horizontal = 9.dp, vertical = 6.dp)
+                                    .testTag("shorts_source_filter_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.FilterList,
+                                    contentDescription = "مصدر الروابط",
+                                    tint = YouTubeGold,
+                                    modifier = Modifier.size(13.dp)
                                 )
-                                .clickable { selectedFilter = filter }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                                .testTag("reel_filter_${filter.name.lowercase()}")
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "المصدر: ${selectedSourceFilter?.titleArabic ?: "الكل"}",
+                                    color = if (selectedSourceFilter != null) YouTubeGold else Color.White,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                                Spacer(modifier = Modifier.width(2.dp))
+                                Icon(
+                                    imageVector = Icons.Default.ArrowDropDown,
+                                    contentDescription = null,
+                                    tint = Color(0xFFCCCCCC),
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+
+                            DropdownMenu(
+                                expanded = showSourceFilterMenu,
+                                onDismissRequest = { showSourceFilterMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (selectedSourceFilter == null) "✓ الكل (${enabledSources.size} مصادر)" else "الكل (${enabledSources.size} مصادر)",
+                                            fontWeight = if (selectedSourceFilter == null) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (selectedSourceFilter == null) YouTubeGold else Color.Unspecified
+                                        )
+                                    },
+                                    onClick = {
+                                        showSourceFilterMenu = false
+                                        selectedSourceFilter = null
+                                    },
+                                    modifier = Modifier.testTag("shorts_source_option_all")
+                                )
+                                enabledSources.forEach { source ->
+                                    val isSelected = selectedSourceFilter == source
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = if (isSelected) "✓ ${source.titleArabic}" else source.titleArabic,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                                color = if (isSelected) YouTubeGold else Color.Unspecified
+                                            )
+                                        },
+                                        onClick = {
+                                            showSourceFilterMenu = false
+                                            selectedSourceFilter = source
+                                        },
+                                        modifier = Modifier.testTag("shorts_source_option_${source.key.lowercase()}")
+                                    )
+                                }
+                            }
+                        }
+
+                        if (selectedSourceFilter != null) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color(0x99141414))
+                                    .clickable { selectedSourceFilter = null }
+                                    .padding(horizontal = 7.dp, vertical = 5.dp)
+                                    .testTag("shorts_source_filter_clear")
+                            ) {
+                                Text(
+                                    text = "×",
+                                    color = YouTubeRed,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+
+                    if (!hideCategoriesBar) {
+                        LazyRow(
+                            contentPadding = PaddingValues(end = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("shorts_categories_row")
                         ) {
-                            Text(
-                                text = filter.displayName,
-                                color = if (isSelected) Color.White else Color(0xFFE0E0E0),
-                                fontSize = 11.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                            )
+                            items(visibleCategories) { filter ->
+                                val isSelected = selectedFilter == filter
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(if (isSelected) YouTubeRed else Color(0x88141414))
+                                        .border(
+                                            width = 0.8.dp,
+                                            color = if (isSelected) YouTubeGold.copy(alpha = 0.8f) else Color(0x55FFFFFF),
+                                            shape = RoundedCornerShape(16.dp)
+                                        )
+                                        .clickable { selectedFilter = filter }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                        .testTag("reel_filter_${filter.name.lowercase()}")
+                                ) {
+                                    Text(
+                                        text = filter.displayName,
+                                        color = if (isSelected) Color.White else Color(0xFFE0E0E0),
+                                        fontSize = 11.sp,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                }
+                            }
                         }
                     }
                 }

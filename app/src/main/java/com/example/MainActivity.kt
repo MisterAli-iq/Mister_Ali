@@ -194,6 +194,7 @@ fun RahmaRiadApp(
                         favoritesCount = uiState.favoriteIds.size,
                         isGridView = uiState.settings.isGridView,
                         onNotificationClick = { viewModel.selectTab(ScreenTab.NOTIFICATIONS) },
+                        onSettingsClick = { viewModel.selectTab(ScreenTab.SETTINGS) },
                         onFavoritesClick = { viewModel.selectTab(ScreenTab.FAVORITES) },
                         onToggleGridView = viewModel::toggleGridView
                     )
@@ -344,7 +345,9 @@ fun RahmaRiadApp(
                             },
                             onSourceFilterSelected = viewModel::selectHomeSourceFilter,
                             showReelsInHome = uiState.settings.showReelsInHome,
-                            showReelsCount = uiState.settings.showReelsCount
+                            showReelsCount = uiState.settings.showReelsCount,
+                            aiSearchEnabled = uiState.settings.aiSearchEnabled,
+                            globalOpenSearchEnabled = uiState.settings.globalOpenSearchEnabled
                         )
                     }
 
@@ -354,6 +357,20 @@ fun RahmaRiadApp(
                             preferredQuality = uiState.settings.preferredQuality,
                             videoAspectMode = uiState.settings.videoAspectMode,
                             likedReelIds = uiState.likedIds,
+                            enabledSources = com.example.model.LinkSourceType.supportedPlatforms.filter {
+                                uiState.settings.configFor(it).enabled
+                            },
+                            hideCategoriesBar = uiState.settings.hideShortsCategoriesBar,
+                            hiddenCategories = uiState.settings.hiddenShortsCategories,
+                            showSourceFilterButton = uiState.settings.showShortsSourceFilterButton,
+                            showSearchButton = uiState.settings.showShortsSearchButton,
+                            showAutoScrollButton = uiState.settings.showShortsAutoScrollButton,
+                            showHideControlsButton = uiState.settings.showShortsHideControlsButton,
+                            showLikeButton = uiState.settings.showShortsLikeButton,
+                            showCommentButton = uiState.settings.showShortsCommentButton,
+                            showShareButton = uiState.settings.showShortsShareButton,
+                            showSaveButton = uiState.settings.showShortsSaveButton,
+                            showExternalLinkButton = uiState.settings.showShortsExternalLinkButton,
                             onToggleLike = viewModel::toggleReelOrSongLike,
                             onOpenExternalUrl = viewModel::openUrlInExternalBrowser,
                             observeComments = viewModel::observeReelComments,

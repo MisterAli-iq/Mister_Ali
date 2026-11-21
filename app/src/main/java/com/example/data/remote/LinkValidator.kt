@@ -458,18 +458,18 @@ object LinkValidator {
     }
 
     fun isSourceEnabledInSettings(detection: LinkSourceDetection, settings: AppSettings): Boolean {
-        return if (detection.isCustomDomainMatch) {
-            settings.customSourceConfig.enabled
-        } else {
-            settings.configFor(detection.sourceType).enabled
+        return when {
+            detection.isCustomDomainMatch -> settings.customSourceConfig.enabled
+            detection.sourceType == LinkSourceType.OTHER -> settings.externalLinksConfig.enabled
+            else -> settings.configFor(detection.sourceType).enabled
         }
     }
 
     fun getSourceConfig(detection: LinkSourceDetection, settings: AppSettings): LinkSourceConfig {
-        return if (detection.isCustomDomainMatch) {
-            settings.customSourceConfig
-        } else {
-            settings.configFor(detection.sourceType)
+        return when {
+            detection.isCustomDomainMatch -> settings.customSourceConfig
+            detection.sourceType == LinkSourceType.OTHER -> settings.externalLinksConfig
+            else -> settings.configFor(detection.sourceType)
         }
     }
 

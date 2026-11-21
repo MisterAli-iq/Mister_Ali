@@ -87,9 +87,7 @@ object OfficialChannelFeedService {
         val tgEnabled = settings.configFor(LinkSourceType.TELEGRAM).enabled
         val scEnabled = settings.configFor(LinkSourceType.SOUNDCLOUD).enabled
         val spEnabled = settings.configFor(LinkSourceType.SPOTIFY).enabled
-        val webVideoEnabled = settings.configFor(LinkSourceType.GOOGLE_SEARCH).enabled ||
-            settings.configFor(LinkSourceType.GOOGLE_CHROME).enabled ||
-            settings.configFor(LinkSourceType.OTHER).enabled
+        val webVideoEnabled = settings.externalLinksEnabled
         val customEnabled = settings.customSourceConfig.enabled && settings.customLinkDomains.isNotEmpty()
 
         val ytSourceUrl = settings.configFor(LinkSourceType.YOUTUBE).effectiveUrl(LinkSourceType.YOUTUBE)
@@ -357,9 +355,7 @@ object OfficialChannelFeedService {
         val tgEnabled = settings.configFor(LinkSourceType.TELEGRAM).enabled
         val scEnabled = settings.configFor(LinkSourceType.SOUNDCLOUD).enabled
         val spEnabled = settings.configFor(LinkSourceType.SPOTIFY).enabled
-        val webVideoEnabled = settings.configFor(LinkSourceType.GOOGLE_SEARCH).enabled ||
-            settings.configFor(LinkSourceType.GOOGLE_CHROME).enabled ||
-            settings.configFor(LinkSourceType.OTHER).enabled
+        val webVideoEnabled = settings.externalLinksEnabled
         val customEnabled = settings.customSourceConfig.enabled && settings.customLinkDomains.isNotEmpty()
 
         val ytSourceUrl = settings.configFor(LinkSourceType.YOUTUBE).effectiveUrl(LinkSourceType.YOUTUBE)
@@ -374,7 +370,8 @@ object OfficialChannelFeedService {
         val ttHandle = extractTikTokHandleFromUrl(ttSourceUrl)
         val tgChannel = extractTelegramUsernameFromUrl(tgSourceUrl)
 
-        val officialChannelId = if (ytEnabled) {
+        val openSearch = settings.globalOpenSearchEnabled
+        val officialChannelId = if (ytEnabled && !openSearch) {
             cachedOfficialChannelId
                 ?: resolveChannelIdFromHandle(ytSourceUrl)
                 ?: resolveChannelIdFromHandle("https://www.youtube.com/@RahmaRiad")?.also {
@@ -386,7 +383,11 @@ object OfficialChannelFeedService {
             cleanQuery.contains("rahma", ignoreCase = true)
 
         val primaryChannelQuery = "@RahmaRiad $cleanQuery"
-        val broadArtistQuery = if (containsArtist) cleanQuery else "رحمة رياض $cleanQuery"
+        val broadArtistQuery = when {
+            openSearch -> cleanQuery
+            containsArtist -> cleanQuery
+            else -> "رحمة رياض $cleanQuery"
+        }
 
         val collectedEntities = linkedMapOf<String, CachedChannelMediaEntity>()
 
@@ -401,7 +402,7 @@ object OfficialChannelFeedService {
         }
 
         coroutineScope {
-            val ytOfficialJob = if (ytEnabled) {
+            val ytOfficialJob = if (ytEnabled && !openSearch) {
                 async {
                     withTimeoutOrNull(8_000L) {
                         fetchViaInnerTubeSearch(primaryChannelQuery, isShortsQuery = false, officialChannelId = officialChannelId)
@@ -420,7 +421,8 @@ object OfficialChannelFeedService {
             val ytShortsJob = if (ytEnabled) {
                 async {
                     withTimeoutOrNull(8_000L) {
-                        fetchViaInnerTubeSearch("رحمة رياض $cleanQuery #shorts", isShortsQuery = true, officialChannelId = officialChannelId)
+                        val shortsQ = if (openSearch) "$cleanQuery #shorts" else "رحمة رياض $cleanQuery #shorts"
+                        fetchViaInnerTubeSearch(shortsQ, isShortsQuery = true, officialChannelId = officialChannelId)
                     }.orEmpty()
                 }
             } else null
@@ -428,7 +430,7 @@ object OfficialChannelFeedService {
             val tiktokJob = if (ttEnabled) {
                 async {
                     withTimeoutOrNull(8_000L) {
-                        fetchTikTokVideos(query = broadArtistQuery, primaryHandle = ttHandle, settings = settings)
+                        fetchTikTokVideos(query = broadArtistQuery, primaryHandle = if (openSearch) "" else ttHandle, settings = settings)
                     }.orEmpty()
                 }
             } else null
@@ -444,13 +446,17 @@ object OfficialChannelFeedService {
             val instagramJob = if (igEnabled) {
                 async {
                     withTimeoutOrNull(9_000L) {
-                        val normQ = RahmaCatalog.normalizeArabic(cleanQuery)
-                        val direct = fetchOfficialInstagramMedia(igUsername)
-                            .filter { item ->
-                                RahmaCatalog.normalizeArabic("${item.title} ${item.description}").contains(normQ)
+                        if (openSearch) {
+                            fetchBingWebVideos("site:instagram.com $cleanQuery", settings, excludeYoutube = true)
+                        } else {
+                            val normQ = RahmaCatalog.normalizeArabic(cleanQuery)
+                            val direct = fetchOfficialInstagramMedia(igUsername)
+                                .filter { item ->
+                                    RahmaCatalog.normalizeArabic("${item.title} ${item.description}").contains(normQ)
+                                }
+                            if (direct.isNotEmpty()) direct else {
+                                fetchBingWebVideos("site:instagram.com $broadArtistQuery", settings, excludeYoutube = true)
                             }
-                        if (direct.isNotEmpty()) direct else {
-                            fetchBingWebVideos("site:instagram.com $broadArtistQuery", settings, excludeYoutube = true)
                         }
                     }.orEmpty()
                 }
@@ -459,7 +465,7 @@ object OfficialChannelFeedService {
             val facebookJob = if (fbEnabled) {
                 async {
                     withTimeoutOrNull(7_000L) {
-                        fetchFacebookVideos(broadArtistQuery, settings, fbSourceUrl)
+                        fetchFacebookVideos(broadArtistQuery, settings, if (openSearch) "" else fbSourceUrl)
                     }.orEmpty()
                 }
             } else null
@@ -467,7 +473,7 @@ object OfficialChannelFeedService {
             val soundCloudJob = if (scEnabled) {
                 async {
                     withTimeoutOrNull(7_000L) {
-                        fetchSoundCloudMedia(broadArtistQuery, scSourceUrl)
+                        fetchSoundCloudMedia(broadArtistQuery, if (openSearch) "" else scSourceUrl, includeOfficialProfile = !openSearch)
                     }.orEmpty()
                 }
             } else null
@@ -475,7 +481,7 @@ object OfficialChannelFeedService {
             val spotifyJob = if (spEnabled) {
                 async {
                     withTimeoutOrNull(7_000L) {
-                        fetchSpotifyMedia(broadArtistQuery, spSourceUrl, settings)
+                        fetchSpotifyMedia(broadArtistQuery, if (openSearch) "" else spSourceUrl, settings)
                     }.orEmpty()
                 }
             } else null
@@ -483,7 +489,11 @@ object OfficialChannelFeedService {
             val telegramJob = if (tgEnabled) {
                 async {
                     withTimeoutOrNull(7_000L) {
-                        fetchTelegramChannelMedia(tgChannel, "RahmaRiad", "rahmariadh", query = cleanQuery)
+                        if (openSearch) {
+                            fetchBingWebVideos("site:t.me $cleanQuery", settings, excludeYoutube = true)
+                        } else {
+                            fetchTelegramChannelMedia(tgChannel, "RahmaRiad", "rahmariadh", query = cleanQuery)
+                        }
                     }.orEmpty()
                 }
             } else null
@@ -576,7 +586,7 @@ object OfficialChannelFeedService {
                 releaseYear = cleanDate.take(4),
                 description = entity.description,
                 lyrics = entity.description,
-                composer = entity.channelName.ifBlank { "رحمة رياض" },
+                composer = entity.channelName.ifBlank { if (openSearch) realChannelName else "رحمة رياض" },
                 lyricist = when {
                     isOfficialIg -> "الحساب الرسمي @rahmariadh"
                     isOfficialYt -> "القناة الرسمية @RahmaRiad"
@@ -2101,14 +2111,15 @@ object OfficialChannelFeedService {
 
     private fun fetchSoundCloudMedia(
         query: String,
-        sourceUrl: String = ""
+        sourceUrl: String = "",
+        includeOfficialProfile: Boolean = true
     ): List<CachedChannelMediaEntity> {
         val collected = linkedMapOf<String, CachedChannelMediaEntity>()
         val encoded = URLEncoder.encode(query, "UTF-8")
         val targetUrls = listOfNotNull(
             sourceUrl.takeIf { it.contains("soundcloud.com", true) },
             "https://soundcloud.com/search/sounds?q=$encoded",
-            "https://soundcloud.com/rahma-riad"
+            if (includeOfficialProfile) "https://soundcloud.com/rahma-riad" else null
         ).distinct()
         for (url in targetUrls) {
             try {

@@ -94,7 +94,8 @@ enum class LinkSourceType(
             get() = listOf(
                 YOUTUBE,
                 TELEGRAM,
-                INSTAGRAM
+                INSTAGRAM,
+                SOUNDCLOUD
             )
 
         val twelvePlatforms: List<LinkSourceType>
@@ -116,9 +117,10 @@ data class LinkSourceConfig(
 }
 
 fun defaultLinkSourceConfigs(): Map<LinkSourceType, LinkSourceConfig> = mapOf(
-    LinkSourceType.YOUTUBE to LinkSourceConfig(enabled = true, quality = PreferredQuality.HIGH, autoPlay = true, allowDownload = true, targetCategory = SongCategory.LATEST, mediaType = LocalMediaType.VIDEO),
+    LinkSourceType.YOUTUBE to LinkSourceConfig(enabled = true, quality = PreferredQuality.HIGH, autoPlay = true, allowDownload = true, targetCategory = SongCategory.LATEST, mediaType = LocalMediaType.ALL),
     LinkSourceType.TELEGRAM to LinkSourceConfig(enabled = true, quality = PreferredQuality.HIGH, autoPlay = true, allowDownload = true, targetCategory = SongCategory.IMPORTED, mediaType = LocalMediaType.ALL),
-    LinkSourceType.INSTAGRAM to LinkSourceConfig(enabled = true, quality = PreferredQuality.HIGH, autoPlay = true, allowDownload = true, targetCategory = SongCategory.REELS, mediaType = LocalMediaType.VIDEO),
+    LinkSourceType.INSTAGRAM to LinkSourceConfig(enabled = true, quality = PreferredQuality.HIGH, autoPlay = true, allowDownload = true, targetCategory = SongCategory.REELS, mediaType = LocalMediaType.ALL),
+    LinkSourceType.SOUNDCLOUD to LinkSourceConfig(enabled = true, quality = PreferredQuality.HIGH, autoPlay = true, allowDownload = true, targetCategory = SongCategory.IMPORTED, mediaType = LocalMediaType.ALL),
     LinkSourceType.OTHER to LinkSourceConfig(enabled = true, quality = PreferredQuality.MEDIUM, autoPlay = true, allowDownload = true, targetCategory = SongCategory.IMPORTED, mediaType = LocalMediaType.ALL)
 )
 
@@ -150,25 +152,53 @@ data class AppSettings(
     val hideCategoriesBar: Boolean = false,
     val hiddenCategories: Set<SongCategory> = emptySet(),
     val linkSources: Map<LinkSourceType, LinkSourceConfig> = defaultLinkSourceConfigs(),
+    val externalLinksConfig: LinkSourceConfig = LinkSourceConfig(
+        enabled = true,
+        quality = PreferredQuality.MEDIUM,
+        autoPlay = true,
+        allowDownload = true,
+        targetCategory = SongCategory.IMPORTED,
+        mediaType = LocalMediaType.ALL
+    ),
     val customLinkDomains: List<String> = emptyList(),
     val grantedLocalFolderUris: List<String> = emptyList(),
     val showLocalMediaInHomeFeed: Boolean = true,
     val localMediaDisplayMode: LocalMediaDisplayMode = LocalMediaDisplayMode.FILES,
     val showReelsInHome: Boolean = true,
-    val showReelsCount: Boolean = true
+    val showReelsCount: Boolean = true,
+    val aiSearchEnabled: Boolean = true,
+    val globalOpenSearchEnabled: Boolean = false,
+    val hideShortsCategoriesBar: Boolean = false,
+    val hiddenShortsCategories: Set<ReelFilter> = emptySet(),
+    val showShortsSourceFilterButton: Boolean = true,
+    val showShortsSearchButton: Boolean = true,
+    val showShortsAutoScrollButton: Boolean = true,
+    val showShortsHideControlsButton: Boolean = true,
+    val showShortsLikeButton: Boolean = true,
+    val showShortsCommentButton: Boolean = true,
+    val showShortsShareButton: Boolean = true,
+    val showShortsSaveButton: Boolean = true,
+    val showShortsExternalLinkButton: Boolean = true
 ) {
     val pushNotificationsEnabled: Boolean
         get() = newReleasesNotification
+
+    val externalLinksEnabled: Boolean
+        get() = externalLinksConfig.enabled
 
     val customSourceConfig: LinkSourceConfig
         get() = configFor(LinkSourceType.OTHER)
 
     val allLinkSourcesEnabled: Boolean
-        get() = LinkSourceType.twelvePlatforms.all { linkSources[it]?.enabled != false }
+        get() = LinkSourceType.twelvePlatforms.all { linkSources[it]?.enabled != false } &&
+            externalLinksConfig.enabled
 
     fun configFor(type: LinkSourceType): LinkSourceConfig =
         linkSources[type] ?: LinkSourceConfig()
 
     fun isCategoryVisible(category: SongCategory): Boolean =
         category == SongCategory.ALL || category !in hiddenCategories
+
+    fun isShortsCategoryVisible(filter: ReelFilter): Boolean =
+        filter == ReelFilter.ALL || filter !in hiddenShortsCategories
 }

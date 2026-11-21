@@ -11,6 +11,7 @@ import com.example.model.LinkSourceType
 import com.example.model.LocalMediaDisplayMode
 import com.example.model.LocalMediaType
 import com.example.model.PreferredQuality
+import com.example.model.ReelFilter
 import com.example.model.SongCategory
 import com.example.model.VideoAspectMode
 import com.example.model.defaultLinkSourceConfigs
@@ -59,6 +60,19 @@ class SettingsManager(context: Context) {
         private const val KEY_LOCAL_MEDIA_DISPLAY_MODE = "local_media_display_mode"
         private const val KEY_SHOW_REELS_IN_HOME = "show_reels_in_home"
         private const val KEY_SHOW_REELS_COUNT = "show_reels_count"
+        private const val KEY_AI_SEARCH_ENABLED = "ai_search_enabled"
+        private const val KEY_GLOBAL_OPEN_SEARCH = "global_open_search_enabled"
+        private const val KEY_HIDE_SHORTS_CATEGORIES_BAR = "hide_shorts_categories_bar"
+        private const val KEY_HIDDEN_SHORTS_CATEGORIES = "hidden_shorts_categories"
+        private const val KEY_SHOW_SHORTS_SOURCE_FILTER = "show_shorts_source_filter_button"
+        private const val KEY_SHOW_SHORTS_SEARCH = "show_shorts_search_button"
+        private const val KEY_SHOW_SHORTS_AUTO_SCROLL = "show_shorts_auto_scroll_button"
+        private const val KEY_SHOW_SHORTS_HIDE_CONTROLS = "show_shorts_hide_controls_button"
+        private const val KEY_SHOW_SHORTS_LIKE = "show_shorts_like_button"
+        private const val KEY_SHOW_SHORTS_COMMENT = "show_shorts_comment_button"
+        private const val KEY_SHOW_SHORTS_SHARE = "show_shorts_share_button"
+        private const val KEY_SHOW_SHORTS_SAVE = "show_shorts_save_button"
+        private const val KEY_SHOW_SHORTS_EXTERNAL_LINK = "show_shorts_external_link_button"
         private const val KEY_CHANNEL_ID = "official_channel_id"
         private const val KEY_USER_NAME = "user_name"
         private const val KEY_USER_EMAIL = "user_email"
@@ -98,6 +112,15 @@ class SettingsManager(context: Context) {
         val displayModeStr = prefs.getString(KEY_LOCAL_MEDIA_DISPLAY_MODE, LocalMediaDisplayMode.FILES.name)
         val displayMode = runCatching { LocalMediaDisplayMode.valueOf(displayModeStr ?: "") }.getOrDefault(LocalMediaDisplayMode.FILES)
 
+        val hiddenShortsCatsRaw = prefs.getString(KEY_HIDDEN_SHORTS_CATEGORIES, "") ?: ""
+        val hiddenShortsCategories = hiddenShortsCatsRaw.split("|")
+            .mapNotNull { token ->
+                val clean = token.trim()
+                if (clean.isEmpty()) null else runCatching { ReelFilter.valueOf(clean) }.getOrNull()
+            }
+            .filter { it != ReelFilter.ALL }
+            .toSet()
+
         return AppSettings(
             themeMode = themeMode,
             accentColor = accentColor,
@@ -126,12 +149,53 @@ class SettingsManager(context: Context) {
             hideCategoriesBar = prefs.getBoolean(KEY_HIDE_CATEGORIES_BAR, false),
             hiddenCategories = hiddenCategories,
             linkSources = loadLinkSourceConfigs(),
+            externalLinksConfig = loadExternalLinksConfig(),
             customLinkDomains = loadStringList(KEY_CUSTOM_LINK_DOMAINS),
             grantedLocalFolderUris = loadStringList(KEY_GRANTED_LOCAL_FOLDERS),
             showLocalMediaInHomeFeed = prefs.getBoolean(KEY_SHOW_LOCAL_IN_HOME, true),
             localMediaDisplayMode = displayMode,
             showReelsInHome = prefs.getBoolean(KEY_SHOW_REELS_IN_HOME, true),
-            showReelsCount = prefs.getBoolean(KEY_SHOW_REELS_COUNT, true)
+            showReelsCount = prefs.getBoolean(KEY_SHOW_REELS_COUNT, true),
+            aiSearchEnabled = prefs.getBoolean(KEY_AI_SEARCH_ENABLED, true),
+            globalOpenSearchEnabled = prefs.getBoolean(KEY_GLOBAL_OPEN_SEARCH, false),
+            hideShortsCategoriesBar = prefs.getBoolean(KEY_HIDE_SHORTS_CATEGORIES_BAR, false),
+            hiddenShortsCategories = hiddenShortsCategories,
+            showShortsSourceFilterButton = prefs.getBoolean(KEY_SHOW_SHORTS_SOURCE_FILTER, true),
+            showShortsSearchButton = prefs.getBoolean(KEY_SHOW_SHORTS_SEARCH, true),
+            showShortsAutoScrollButton = prefs.getBoolean(KEY_SHOW_SHORTS_AUTO_SCROLL, true),
+            showShortsHideControlsButton = prefs.getBoolean(KEY_SHOW_SHORTS_HIDE_CONTROLS, true),
+            showShortsLikeButton = prefs.getBoolean(KEY_SHOW_SHORTS_LIKE, true),
+            showShortsCommentButton = prefs.getBoolean(KEY_SHOW_SHORTS_COMMENT, true),
+            showShortsShareButton = prefs.getBoolean(KEY_SHOW_SHORTS_SHARE, true),
+            showShortsSaveButton = prefs.getBoolean(KEY_SHOW_SHORTS_SAVE, true),
+            showShortsExternalLinkButton = prefs.getBoolean(KEY_SHOW_SHORTS_EXTERNAL_LINK, true)
+        )
+    }
+
+    private fun loadExternalLinksConfig(): LinkSourceConfig {
+        val def = LinkSourceConfig(
+            enabled = true,
+            quality = PreferredQuality.MEDIUM,
+            autoPlay = true,
+            allowDownload = true,
+            targetCategory = SongCategory.IMPORTED,
+            mediaType = LocalMediaType.ALL
+        )
+        val qName = prefs.getString("ext_links_quality", def.quality.name)
+        val parsedQ = runCatching { PreferredQuality.valueOf(qName ?: "") }.getOrDefault(def.quality)
+        val catName = prefs.getString("ext_links_category", def.targetCategory.name)
+        val parsedCat = if (catName.isNullOrBlank()) def.targetCategory else SongCategory.fromStoredName(catName)
+        val mediaName = prefs.getString("ext_links_mediatype", def.mediaType.name)
+        val parsedMedia = runCatching { LocalMediaType.valueOf(mediaName ?: "") }.getOrDefault(def.mediaType)
+        val savedUrl = prefs.getString("ext_links_url", def.customUrl) ?: def.customUrl
+        return LinkSourceConfig(
+            enabled = prefs.getBoolean("ext_links_enabled", def.enabled),
+            quality = parsedQ,
+            autoPlay = prefs.getBoolean("ext_links_autoplay", def.autoPlay),
+            allowDownload = prefs.getBoolean("ext_links_download", def.allowDownload),
+            targetCategory = parsedCat,
+            mediaType = parsedMedia,
+            customUrl = savedUrl
         )
     }
 
@@ -205,6 +269,22 @@ class SettingsManager(context: Context) {
             .putString(KEY_LOCAL_MEDIA_DISPLAY_MODE, newSettings.localMediaDisplayMode.name)
             .putBoolean(KEY_SHOW_REELS_IN_HOME, newSettings.showReelsInHome)
             .putBoolean(KEY_SHOW_REELS_COUNT, newSettings.showReelsCount)
+            .putBoolean(KEY_AI_SEARCH_ENABLED, newSettings.aiSearchEnabled)
+            .putBoolean(KEY_GLOBAL_OPEN_SEARCH, newSettings.globalOpenSearchEnabled)
+            .putBoolean(KEY_HIDE_SHORTS_CATEGORIES_BAR, newSettings.hideShortsCategoriesBar)
+            .putString(
+                KEY_HIDDEN_SHORTS_CATEGORIES,
+                newSettings.hiddenShortsCategories.filter { it != ReelFilter.ALL }.joinToString("|") { it.name }
+            )
+            .putBoolean(KEY_SHOW_SHORTS_SOURCE_FILTER, newSettings.showShortsSourceFilterButton)
+            .putBoolean(KEY_SHOW_SHORTS_SEARCH, newSettings.showShortsSearchButton)
+            .putBoolean(KEY_SHOW_SHORTS_AUTO_SCROLL, newSettings.showShortsAutoScrollButton)
+            .putBoolean(KEY_SHOW_SHORTS_HIDE_CONTROLS, newSettings.showShortsHideControlsButton)
+            .putBoolean(KEY_SHOW_SHORTS_LIKE, newSettings.showShortsLikeButton)
+            .putBoolean(KEY_SHOW_SHORTS_COMMENT, newSettings.showShortsCommentButton)
+            .putBoolean(KEY_SHOW_SHORTS_SHARE, newSettings.showShortsShareButton)
+            .putBoolean(KEY_SHOW_SHORTS_SAVE, newSettings.showShortsSaveButton)
+            .putBoolean(KEY_SHOW_SHORTS_EXTERNAL_LINK, newSettings.showShortsExternalLinkButton)
 
         LinkSourceType.entries.forEach { type ->
             val cfg = newSettings.configFor(type)
@@ -217,6 +297,15 @@ class SettingsManager(context: Context) {
                 .putString("src_mediatype_${type.name}", cfg.mediaType.name)
                 .putString("src_url_${type.name}", cfg.customUrl)
         }
+        val extCfg = newSettings.externalLinksConfig
+        editor
+            .putBoolean("ext_links_enabled", extCfg.enabled)
+            .putString("ext_links_quality", extCfg.quality.name)
+            .putBoolean("ext_links_autoplay", extCfg.autoPlay)
+            .putBoolean("ext_links_download", extCfg.allowDownload)
+            .putString("ext_links_category", extCfg.targetCategory.name)
+            .putString("ext_links_mediatype", extCfg.mediaType.name)
+            .putString("ext_links_url", extCfg.customUrl)
         editor.apply()
         _settings.value = newSettings
     }
@@ -260,12 +349,17 @@ class SettingsManager(context: Context) {
 
     fun setAllLinkSourcesEnabled(enabled: Boolean) {
         val updatedMap = _settings.value.linkSources.toMutableMap()
-        LinkSourceType.twelvePlatforms.forEach { type ->
+        LinkSourceType.entries.filter { it != LinkSourceType.OTHER }.forEach { type ->
             val cfg = _settings.value.configFor(type).copy(enabled = enabled)
             persistLinkSourceConfig(type, cfg)
             updatedMap[type] = cfg
         }
-        _settings.value = _settings.value.copy(linkSources = updatedMap)
+        val updatedExt = _settings.value.externalLinksConfig.copy(enabled = enabled)
+        persistExternalLinksConfig(updatedExt)
+        _settings.value = _settings.value.copy(
+            linkSources = updatedMap,
+            externalLinksConfig = updatedExt
+        )
     }
 
     fun updateLinkSourceConfig(type: LinkSourceType, config: LinkSourceConfig) {
@@ -285,8 +379,25 @@ class SettingsManager(context: Context) {
         updateLinkSourceConfig(type, currentCfg.copy(customUrl = cleanUrl))
     }
 
+    fun updateExternalLinksConfig(config: LinkSourceConfig) {
+        persistExternalLinksConfig(config)
+        _settings.value = _settings.value.copy(externalLinksConfig = config)
+    }
+
     fun updateCustomSourceConfig(config: LinkSourceConfig) {
         updateLinkSourceConfig(LinkSourceType.OTHER, config)
+    }
+
+    private fun persistExternalLinksConfig(cfg: LinkSourceConfig) {
+        prefs.edit()
+            .putBoolean("ext_links_enabled", cfg.enabled)
+            .putString("ext_links_quality", cfg.quality.name)
+            .putBoolean("ext_links_autoplay", cfg.autoPlay)
+            .putBoolean("ext_links_download", cfg.allowDownload)
+            .putString("ext_links_category", cfg.targetCategory.name)
+            .putString("ext_links_mediatype", cfg.mediaType.name)
+            .putString("ext_links_url", cfg.customUrl)
+            .apply()
     }
 
     private fun persistLinkSourceConfig(type: LinkSourceType, cfg: LinkSourceConfig) {
@@ -380,6 +491,16 @@ class SettingsManager(context: Context) {
     fun updateShowReelsCount(show: Boolean) {
         prefs.edit().putBoolean(KEY_SHOW_REELS_COUNT, show).apply()
         _settings.value = _settings.value.copy(showReelsCount = show)
+    }
+
+    fun updateAiSearchEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AI_SEARCH_ENABLED, enabled).apply()
+        _settings.value = _settings.value.copy(aiSearchEnabled = enabled)
+    }
+
+    fun updateGlobalOpenSearchEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_GLOBAL_OPEN_SEARCH, enabled).apply()
+        _settings.value = _settings.value.copy(globalOpenSearchEnabled = enabled)
     }
 
     fun updateShowOfficialOnly(officialOnly: Boolean) {

@@ -117,7 +117,7 @@ class SettingsManagerTest {
 
     @Test
     fun testLinkSourcesPersistenceAndAllToggle() {
-        settingsManager.setLinkSourceEnabled(com.example.model.LinkSourceType.TIKTOK, false)
+        settingsManager.setLinkSourceEnabled(com.example.model.LinkSourceType.TELEGRAM, false)
         settingsManager.updateLinkSourceConfig(
             com.example.model.LinkSourceType.INSTAGRAM,
             com.example.model.LinkSourceConfig(
@@ -135,7 +135,7 @@ class SettingsManagerTest {
         val s = reloaded.settings.value
 
         assertFalse(s.allLinkSourcesEnabled)
-        assertFalse(s.configFor(com.example.model.LinkSourceType.TIKTOK).enabled)
+        assertFalse(s.configFor(com.example.model.LinkSourceType.TELEGRAM).enabled)
         val ig = s.configFor(com.example.model.LinkSourceType.INSTAGRAM)
         assertTrue(ig.enabled)
         assertEquals(PreferredQuality.DATA_SAVER, ig.quality)
@@ -146,7 +146,7 @@ class SettingsManagerTest {
 
         reloaded.setAllLinkSourcesEnabled(true)
         assertTrue(reloaded.settings.value.allLinkSourcesEnabled)
-        assertTrue(reloaded.settings.value.configFor(com.example.model.LinkSourceType.TIKTOK).enabled)
+        assertTrue(reloaded.settings.value.configFor(com.example.model.LinkSourceType.TELEGRAM).enabled)
 
         reloaded.removeCustomLinkDomain("vimeo.com")
         assertFalse(reloaded.settings.value.customLinkDomains.contains("vimeo.com"))
@@ -191,5 +191,50 @@ class SettingsManagerTest {
         assertEquals(PreferredQuality.HIGH, afterReset.preferredQuality)
         assertTrue(afterReset.hiddenCategories.isEmpty())
         assertTrue(afterReset.grantedLocalFolderUris.contains("content://folder/preserved"))
+    }
+
+    @Test
+    fun testExternalLinksAndCustomSourcePersistenceAreIndependent() {
+        settingsManager.updateExternalLinksConfig(
+            com.example.model.LinkSourceConfig(
+                enabled = false,
+                quality = PreferredQuality.LOW_360,
+                autoPlay = false,
+                allowDownload = false,
+                customUrl = "https://example.org/feed"
+            )
+        )
+        settingsManager.updateCustomSourceConfig(
+            com.example.model.LinkSourceConfig(
+                enabled = true,
+                quality = PreferredQuality.HIGH,
+                customUrl = "https://vimeo.com/rahmariad"
+            )
+        )
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val reloaded = SettingsManager(context).settings.value
+        assertFalse(reloaded.externalLinksEnabled)
+        assertEquals(PreferredQuality.LOW_360, reloaded.externalLinksConfig.quality)
+        assertEquals("https://example.org/feed", reloaded.externalLinksConfig.customUrl)
+        assertFalse(reloaded.allLinkSourcesEnabled)
+
+        assertTrue(reloaded.customSourceConfig.enabled)
+        assertEquals(PreferredQuality.HIGH, reloaded.customSourceConfig.quality)
+        assertEquals("https://vimeo.com/rahmariad", reloaded.customSourceConfig.customUrl)
+    }
+
+    @Test
+    fun testDefaultMediaTypeIsAllForAllLinkSources() {
+        val settings = settingsManager.settings.value
+        com.example.model.LinkSourceType.entries.forEach { type ->
+            assertEquals(
+                "Expected LocalMediaType.ALL for ${type.name}",
+                com.example.model.LocalMediaType.ALL,
+                settings.configFor(type).mediaType
+            )
+        }
+        assertEquals(com.example.model.LocalMediaType.ALL, settings.externalLinksConfig.mediaType)
+        assertEquals(com.example.model.LocalMediaType.ALL, settings.customSourceConfig.mediaType)
     }
 }

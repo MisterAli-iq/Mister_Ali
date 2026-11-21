@@ -98,6 +98,7 @@ import com.example.model.LinkSourceConfig
 import com.example.model.LinkSourceType
 import com.example.model.LocalMediaType
 import com.example.model.PreferredQuality
+import com.example.model.ReelFilter
 import com.example.model.SongCategory
 import com.example.model.VideoAspectMode
 import com.example.ui.components.LinkSourcesSettingsSection
@@ -109,6 +110,7 @@ import java.util.UUID
 
 private enum class SettingsAccordionSection {
     DISPLAY_CATEGORIES,
+    SHORTS_CUSTOMIZATION,
     LINK_SOURCES,
     ADMIN_IMPORT_LOCAL,
     PLAYBACK_QUALITY,
@@ -169,7 +171,7 @@ fun SettingsScreen(
         handleAttemptExit()
     }
 
-    var expandedSection by remember { mutableStateOf<SettingsAccordionSection?>(SettingsAccordionSection.DISPLAY_CATEGORIES) }
+    var expandedSection by remember { mutableStateOf<SettingsAccordionSection?>(null) }
     val accentHex = Color(draftSettings.accentColor.hex)
 
     // Admin Link Import State
@@ -296,6 +298,74 @@ fun SettingsScreen(
                     textColor = customTheme.textPrimary,
                     subtextColor = customTheme.textSecondary,
                     switchTag = "toggle_hide_categories_bar"
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+                HorizontalDivider(color = customTheme.border, thickness = 0.5.dp)
+                Spacer(modifier = Modifier.height(10.dp))
+
+                SettingsToggleRow(
+                    title = "إخفاء الريلزات في الواجهة",
+                    subtitle = "إخفاء قسم المقاطع القصيرة (الريلز) من الصفحة الرئيسية",
+                    checked = !draftSettings.showReelsInHome,
+                    onCheckedChange = { hideReels ->
+                        draftSettings = draftSettings.copy(showReelsInHome = !hideReels)
+                    },
+                    accentColor = accentHex,
+                    textColor = customTheme.textPrimary,
+                    subtextColor = customTheme.textSecondary,
+                    switchTag = "toggle_hide_reels_in_home"
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+                HorizontalDivider(color = customTheme.border, thickness = 0.5.dp)
+                Spacer(modifier = Modifier.height(10.dp))
+
+                SettingsToggleRow(
+                    title = "إخفاء قراءة عدد الريلزات",
+                    subtitle = "إخفاء الرقم الظاهر بجانب عنوان الريلز في الواجهة الرئيسية",
+                    checked = !draftSettings.showReelsCount,
+                    onCheckedChange = { hideCount ->
+                        draftSettings = draftSettings.copy(showReelsCount = !hideCount)
+                    },
+                    accentColor = accentHex,
+                    textColor = customTheme.textPrimary,
+                    subtextColor = customTheme.textSecondary,
+                    switchTag = "toggle_hide_reels_count"
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+                HorizontalDivider(color = customTheme.border, thickness = 0.5.dp)
+                Spacer(modifier = Modifier.height(10.dp))
+
+                SettingsToggleRow(
+                    title = "تفعيل البحث بالذكاء الاصطناعي",
+                    subtitle = "إظهار أو إيقاف وإخفاء زر وميزة البحث بالذكاء الاصطناعي في الواجهة",
+                    checked = draftSettings.aiSearchEnabled,
+                    onCheckedChange = { enabled ->
+                        draftSettings = draftSettings.copy(aiSearchEnabled = enabled)
+                    },
+                    accentColor = accentHex,
+                    textColor = customTheme.textPrimary,
+                    subtextColor = customTheme.textSecondary,
+                    switchTag = "toggle_ai_search_enabled"
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+                HorizontalDivider(color = customTheme.border, thickness = 0.5.dp)
+                Spacer(modifier = Modifier.height(10.dp))
+
+                SettingsToggleRow(
+                    title = "وضع البحث المفتوح (منصة بحث شاملة)",
+                    subtitle = "عند التفعيل يتحول البحث للبحث عن أي شيء (أغانٍ، فيديوهات، فنانين ومواضيع أخرى) وليس فقط رحمة رياض",
+                    checked = draftSettings.globalOpenSearchEnabled,
+                    onCheckedChange = { enabled ->
+                        draftSettings = draftSettings.copy(globalOpenSearchEnabled = enabled)
+                    },
+                    accentColor = accentHex,
+                    textColor = customTheme.textPrimary,
+                    subtextColor = customTheme.textSecondary,
+                    switchTag = "toggle_global_open_search"
                 )
 
                 if (!draftSettings.hideCategoriesBar) {
@@ -441,11 +511,202 @@ fun SettingsScreen(
                 }
             }
 
-            // 2. Link Sources (12 Sources + Custom Domains) Accordion
-            val enabledSourcesCount = LinkSourceType.twelvePlatforms.count { draftSettings.configFor(it).enabled }
+            // 1.5 Shorts Customization Accordion
+            val enabledShortsButtonsCount = listOf(
+                draftSettings.showShortsSourceFilterButton,
+                draftSettings.showShortsSearchButton,
+                draftSettings.showShortsAutoScrollButton,
+                draftSettings.showShortsHideControlsButton,
+                draftSettings.showShortsLikeButton,
+                draftSettings.showShortsCommentButton,
+                draftSettings.showShortsShareButton,
+                draftSettings.showShortsSaveButton,
+                draftSettings.showShortsExternalLinkButton
+            ).count { it }
             AccordionSettingsCard(
-                title = "مصدر الروابط والبحث (12 منصة)",
-                subtitle = "$enabledSourcesCount من 12 منصة مفعّلة",
+                title = "تخصيص صفحة الشورتز وأزرارها",
+                subtitle = "${if (draftSettings.hideShortsCategoriesBar) "الفئات مخفية" else "الفئات ظاهرة"} • الأزرار المفعّلة ($enabledShortsButtonsCount/9)",
+                icon = Icons.Default.Videocam,
+                accentHex = accentHex,
+                customTheme = customTheme,
+                isExpanded = expandedSection == SettingsAccordionSection.SHORTS_CUSTOMIZATION,
+                onToggle = {
+                    expandedSection = if (expandedSection == SettingsAccordionSection.SHORTS_CUSTOMIZATION) null else SettingsAccordionSection.SHORTS_CUSTOMIZATION
+                },
+                tag = "accordion_shorts_customization"
+            ) {
+                SettingsToggleRow(
+                    title = "إخفاء شريط فئات الشورتز بالكامل",
+                    subtitle = "إخفاء أزرار تصنيف المقاطع القصيرة أعلى صفحة الشورتز",
+                    checked = draftSettings.hideShortsCategoriesBar,
+                    onCheckedChange = { draftSettings = draftSettings.copy(hideShortsCategoriesBar = it) },
+                    accentColor = accentHex,
+                    textColor = customTheme.textPrimary,
+                    subtextColor = customTheme.textSecondary,
+                    switchTag = "toggle_hide_shorts_categories_bar"
+                )
+
+                if (!draftSettings.hideShortsCategoriesBar) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "إظهار وإخفاء فئات الشورتز:",
+                        color = customTheme.textPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    ReelFilter.entries.filter { it != ReelFilter.ALL }.forEach { filter ->
+                        val isVisible = !draftSettings.hiddenShortsCategories.contains(filter)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = filter.displayName,
+                                color = customTheme.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Switch(
+                                checked = isVisible,
+                                onCheckedChange = { showFilter ->
+                                    val nextHidden = draftSettings.hiddenShortsCategories.toMutableSet().apply {
+                                        if (showFilter) remove(filter) else add(filter)
+                                    }
+                                    draftSettings = draftSettings.copy(hiddenShortsCategories = nextHidden)
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = accentHex
+                                ),
+                                modifier = Modifier.testTag("shorts_category_visibility_switch_${filter.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                HorizontalDivider(color = customTheme.border, thickness = 0.5.dp)
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Text(
+                    text = "تخصيص الأزرار الظاهرة في صفحة الشورتز:",
+                    color = customTheme.textPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+
+                SettingsToggleRow(
+                    title = "زر تصفية مصدر الروابط المطوي",
+                    subtitle = "عرض قائمة اختيار المصدر (الكل، يوتيوب، تلكرام، إنستغرام، ساوند كلاود)",
+                    checked = draftSettings.showShortsSourceFilterButton,
+                    onCheckedChange = { draftSettings = draftSettings.copy(showShortsSourceFilterButton = it) },
+                    accentColor = accentHex,
+                    textColor = customTheme.textPrimary,
+                    subtextColor = customTheme.textSecondary,
+                    switchTag = "toggle_shorts_source_filter_button"
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                SettingsToggleRow(
+                    title = "زر البحث الصغير عن المقاطع القصيرة",
+                    subtitle = "إظهار أيقونة البحث السريع داخل صفحة الشورتز",
+                    checked = draftSettings.showShortsSearchButton,
+                    onCheckedChange = { draftSettings = draftSettings.copy(showShortsSearchButton = it) },
+                    accentColor = accentHex,
+                    textColor = customTheme.textPrimary,
+                    subtextColor = customTheme.textSecondary,
+                    switchTag = "toggle_shorts_search_button"
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                SettingsToggleRow(
+                    title = "زر التمرير التلقائي",
+                    subtitle = "الانتقال تلقائياً للمقطع التالي عند انتهاء الفيديو",
+                    checked = draftSettings.showShortsAutoScrollButton,
+                    onCheckedChange = { draftSettings = draftSettings.copy(showShortsAutoScrollButton = it) },
+                    accentColor = accentHex,
+                    textColor = customTheme.textPrimary,
+                    subtextColor = customTheme.textSecondary,
+                    switchTag = "toggle_shorts_auto_scroll_button"
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                SettingsToggleRow(
+                    title = "زر إخفاء عناصر التحكم",
+                    subtitle = "زر إخفاء وإظهار الواجهة لمشاهدة المقطع كاملاً",
+                    checked = draftSettings.showShortsHideControlsButton,
+                    onCheckedChange = { draftSettings = draftSettings.copy(showShortsHideControlsButton = it) },
+                    accentColor = accentHex,
+                    textColor = customTheme.textPrimary,
+                    subtextColor = customTheme.textSecondary,
+                    switchTag = "toggle_shorts_hide_controls_button"
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                SettingsToggleRow(
+                    title = "زر الإعجاب",
+                    subtitle = "إظهار زر الإعجاب وعداد الإعجابات أسفل المقطع",
+                    checked = draftSettings.showShortsLikeButton,
+                    onCheckedChange = { draftSettings = draftSettings.copy(showShortsLikeButton = it) },
+                    accentColor = accentHex,
+                    textColor = customTheme.textPrimary,
+                    subtextColor = customTheme.textSecondary,
+                    switchTag = "toggle_shorts_like_button"
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                SettingsToggleRow(
+                    title = "زر التعليقات",
+                    subtitle = "إظهار زر فتح التعليقات أسفل المقطع",
+                    checked = draftSettings.showShortsCommentButton,
+                    onCheckedChange = { draftSettings = draftSettings.copy(showShortsCommentButton = it) },
+                    accentColor = accentHex,
+                    textColor = customTheme.textPrimary,
+                    subtextColor = customTheme.textSecondary,
+                    switchTag = "toggle_shorts_comment_button"
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                SettingsToggleRow(
+                    title = "زر المشاركة",
+                    subtitle = "إظهار زر مشاركة رابط المقطع",
+                    checked = draftSettings.showShortsShareButton,
+                    onCheckedChange = { draftSettings = draftSettings.copy(showShortsShareButton = it) },
+                    accentColor = accentHex,
+                    textColor = customTheme.textPrimary,
+                    subtextColor = customTheme.textSecondary,
+                    switchTag = "toggle_shorts_share_button"
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                SettingsToggleRow(
+                    title = "زر الحفظ",
+                    subtitle = "إظهار زر حفظ المقطع في المحفوظات",
+                    checked = draftSettings.showShortsSaveButton,
+                    onCheckedChange = { draftSettings = draftSettings.copy(showShortsSaveButton = it) },
+                    accentColor = accentHex,
+                    textColor = customTheme.textPrimary,
+                    subtextColor = customTheme.textSecondary,
+                    switchTag = "toggle_shorts_save_button"
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                SettingsToggleRow(
+                    title = "زر رابط المصدر الخارجي",
+                    subtitle = "إظهار زر فتح المقطع في المتصفح أو المنصة الأصلية",
+                    checked = draftSettings.showShortsExternalLinkButton,
+                    onCheckedChange = { draftSettings = draftSettings.copy(showShortsExternalLinkButton = it) },
+                    accentColor = accentHex,
+                    textColor = customTheme.textPrimary,
+                    subtextColor = customTheme.textSecondary,
+                    switchTag = "toggle_shorts_external_link_button"
+                )
+            }
+
+            // 2. Link Sources (YouTube, Telegram, Instagram, SoundCloud, External Links + Custom Link) Accordion
+            val enabledSourcesCount = LinkSourceType.supportedPlatforms.count { draftSettings.configFor(it).enabled }
+            val extStatusText = if (draftSettings.externalLinksEnabled) "مفعّلة" else "معطّلة"
+            val customStatusText = if (draftSettings.customSourceConfig.enabled) "مفعّل" else "معطّل"
+            AccordionSettingsCard(
+                title = "مصدر الروابط والبحث",
+                subtitle = "المنصات ($enabledSourcesCount/${LinkSourceType.supportedPlatforms.size}) • روابط خارجية ($extStatusText) • رابط مخصص ($customStatusText)",
                 icon = Icons.Default.Link,
                 accentHex = accentHex,
                 customTheme = customTheme,
@@ -461,11 +722,14 @@ fun SettingsScreen(
                     customTheme = customTheme,
                     onSetAllEnabled = { enabled ->
                         val updatedMap = draftSettings.linkSources.toMutableMap().apply {
-                            LinkSourceType.twelvePlatforms.forEach { src ->
+                            LinkSourceType.supportedPlatforms.forEach { src ->
                                 put(src, draftSettings.configFor(src).copy(enabled = enabled))
                             }
                         }
-                        draftSettings = draftSettings.copy(linkSources = updatedMap)
+                        draftSettings = draftSettings.copy(
+                            linkSources = updatedMap,
+                            externalLinksConfig = draftSettings.externalLinksConfig.copy(enabled = enabled)
+                        )
                     },
                     onSetSourceEnabled = { src, enabled ->
                         val currentCfg = draftSettings.configFor(src)
@@ -485,6 +749,9 @@ fun SettingsScreen(
                             put(LinkSourceType.OTHER, cfg)
                         }
                         draftSettings = draftSettings.copy(linkSources = updatedMap)
+                    },
+                    onUpdateExternalLinksConfig = { cfg ->
+                        draftSettings = draftSettings.copy(externalLinksConfig = cfg)
                     },
                     onAddCustomDomain = { dom ->
                         val clean = dom.trim().lowercase()

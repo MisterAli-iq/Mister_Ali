@@ -196,7 +196,7 @@ class HomeAndLibraryFeaturesRobolectricTest {
                 DownloadsScreen(
                     downloads = emptyList(),
                     allSongs = listOf(song),
-                    selectedTopTab = 0,
+                    selectedTopTab = 3,
                     recentPlayed = recent,
                     onOpenDownloadSettings = { openedSettings = true },
                     onPlayOffline = {},
@@ -212,7 +212,7 @@ class HomeAndLibraryFeaturesRobolectricTest {
         composeRule.onNodeWithTag("library_settings_button").assertIsDisplayed().performClick()
         assertTrue(openedSettings)
 
-        composeRule.onNodeWithTag("library_tab_0").assertIsDisplayed()
+        composeRule.onNodeWithTag("library_tab_3").assertIsDisplayed()
         composeRule.onNodeWithTag("listening_history_list").assertIsDisplayed()
         composeRule.onNodeWithTag("history_item_card_ig_1").assertIsDisplayed()
         composeRule.onNodeWithTag("history_thumb_ig_1", useUnmergedTree = true).assertIsDisplayed()

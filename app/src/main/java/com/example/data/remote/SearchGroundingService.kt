@@ -65,10 +65,25 @@ object SearchGroundingService {
         )
     }
 
+    private val generalGroundedModel by lazy {
+        Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
+            modelName = GROUNDED_MODEL_NAME,
+            tools = listOf(Tool.googleSearch()),
+            systemInstruction = content {
+                text(
+                    "أنت محرك بحث ذكي شامل متصل ببحث Google للبحث عن أي أغنية أو فنان أو مقطع فيديو أو موضوع أو خبر في مختلف المنصات والمواقع. " +
+                        "استخدم أداة البحث في Google دائماً للحصول على أدق النتائج والمعلومات المحدثة والروابط المباشرة. " +
+                        "أجب باللغة العربية بشكل مرتب وموجز ومباشر مع ذكر اسم المصدر أو المنصة لكل نتيجة والروابط المباشرة عند توفرها."
+                )
+            }
+        )
+    }
+
     fun buildSearchPrompt(
         rawQuery: String,
         enabledSources: List<LinkSourceType> = LinkSourceType.twelvePlatforms,
-        customDomains: List<String> = emptyList()
+        customDomains: List<String> = emptyList(),
+        openGlobalSearch: Boolean = false
     ): String {
         val cleaned = rawQuery.trim()
         val scopedPlatforms = enabledSources
@@ -76,19 +91,31 @@ object SearchGroundingService {
         val customEnabled = LinkSourceType.OTHER in enabledSources && customDomains.isNotEmpty()
         val customSuffix = if (customEnabled) " والمواقع المخصصة (${customDomains.joinToString("، ")})" else ""
         val scopeHint = when {
+            openGlobalSearch && scopedPlatforms.isEmpty() && !customEnabled ->
+                " (من جميع المصادر والمنصات الموثوقة)."
+            openGlobalSearch && scopedPlatforms.size >= LinkSourceType.twelvePlatforms.size && !customEnabled ->
+                " (من جميع المنصات والمواقع المفتوحة)."
             (scopedPlatforms.isEmpty() && !customEnabled) ->
                 " (يشمل يوتيوب @RahmaRiad وإنستغرام instagram.com/rahmariadh والمصادر الرسمية)."
             scopedPlatforms.size >= LinkSourceType.twelvePlatforms.size && !customEnabled ->
                 " (يشمل يوتيوب @RahmaRiad وإنستغرام instagram.com/rahmariadh والمصادر الرسمية)."
             scopedPlatforms.size == 1 && !customEnabled -> {
                 val single = scopedPlatforms.first()
-                val extra = if (single == LinkSourceType.INSTAGRAM) " instagram.com/rahmariadh" else ""
+                val extra = if (!openGlobalSearch && single == LinkSourceType.INSTAGRAM) " instagram.com/rahmariadh" else ""
                 " ركّز البحث حصرياً على مصدر: ${single.titleArabic} (${single.hostsSummary}$extra)."
             }
             scopedPlatforms.isEmpty() && customEnabled ->
                 " ركّز البحث حصرياً على المواقع المحددة: ${customDomains.joinToString("، ")}."
             else ->
                 " ركّز البحث حصرياً على المصادر المحددة فقط: ${scopedPlatforms.joinToString("، ") { "${it.titleArabic} (${it.hostsSummary})" }}$customSuffix."
+        }
+
+        if (openGlobalSearch) {
+            return if (cleaned.isBlank()) {
+                "ما هي أحدث الأغاني والفيديوهات والأعمال الفنية الرائجة حالياً؟ استخدم بحث Google لعرض أحدث النتائج الموثوقة مع ذكر المصدر والرابط المباشر.$scopeHint"
+            } else {
+                "ابحث في Google بشكل شامل وقدّم معلومات محدثة ودقيقة وروابط مباشرة حول: \"$cleaned\" مع ذكر اسم المصدر أو المنصة.$scopeHint"
+            }
         }
 
         if (cleaned.isBlank()) {
@@ -108,7 +135,7 @@ object SearchGroundingService {
         sources: List<GroundedWebSource>,
         settings: AppSettings
     ): List<GroundedWebSource> {
-        if (settings.allLinkSourcesEnabled) return sources
+        if (settings.allLinkSourcesEnabled && settings.customSourceConfig.enabled) return sources
         return sources.filter { src ->
             val detection = LinkValidator.detectSource(src.uri, settings.customLinkDomains)
             LinkValidator.isSourceEnabledInSettings(detection, settings)
@@ -142,17 +169,25 @@ object SearchGroundingService {
         customDomains: List<String> = emptyList(),
         settings: AppSettings? = null
     ): Flow<GroundedSearchUiState> = flow {
-        val displayQuery = rawQuery.trim().ifBlank { "أحدث أخبار وأعمال رحمة رياض @RahmaRiad" }
+        val openGlobalSearch = settings?.globalOpenSearchEnabled == true
+        val displayQuery = rawQuery.trim().ifBlank {
+            if (openGlobalSearch) {
+                "أحدث الأغاني والفيديوهات والأخبار الرائجة"
+            } else {
+                "أحدث أخبار وأعمال رحمة رياض @RahmaRiad"
+            }
+        }
         emit(GroundedSearchUiState.Loading(displayQuery))
 
-        val prompt = buildSearchPrompt(displayQuery, enabledSources, customDomains)
+        val prompt = buildSearchPrompt(displayQuery, enabledSources, customDomains, openGlobalSearch)
+        val targetModel = if (openGlobalSearch) generalGroundedModel else groundedModel
         val accumulatedText = StringBuilder()
         var capturedQueries: List<String> = emptyList()
         var capturedSources: List<GroundedWebSource> = emptyList()
 
         try {
             withTimeout(INFERENCE_TIMEOUT_MS) {
-                groundedModel.generateContentStream(prompt).collect { chunk ->
+                targetModel.generateContentStream(prompt).collect { chunk ->
                     val delta = chunk.text.orEmpty()
                     if (delta.isNotEmpty()) {
                         accumulatedText.append(delta)

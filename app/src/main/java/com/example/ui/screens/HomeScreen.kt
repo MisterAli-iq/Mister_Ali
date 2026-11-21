@@ -144,6 +144,8 @@ fun HomeScreen(
     onSourceFilterSelected: (LinkSourceType?) -> Unit = {},
     showReelsInHome: Boolean = true,
     showReelsCount: Boolean = true,
+    aiSearchEnabled: Boolean = true,
+    globalOpenSearchEnabled: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val customTheme = LocalCustomTheme.current
@@ -183,36 +185,46 @@ fun HomeScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Button(
-                onClick = {
-                    focusManager.clearFocus()
-                    val q = searchQuery.trim().ifBlank { "أحدث أغاني وحفلات وأخبار رحمة رياض @RahmaRiad" }
-                    onRunGroundedSearch(q)
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = customTheme.surfaceVariant),
-                border = BorderStroke(0.9.dp, YouTubeGold.copy(alpha = 0.7f)),
-                shape = RoundedCornerShape(18.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .defaultMinSize(minHeight = 48.dp)
-                    .testTag("ai_search_more_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.AutoAwesome,
-                    contentDescription = "بحث أكثر بالذكاء الاصطناعي",
-                    tint = YouTubeGold,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "بحث أكثر بالذكاء الاصطناعي",
-                    color = customTheme.textPrimary,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            if (aiSearchEnabled) {
+                Button(
+                    onClick = {
+                        focusManager.clearFocus()
+                        val q = searchQuery.trim().ifBlank {
+                            if (globalOpenSearchEnabled) {
+                                "أحدث الأغاني والفيديوهات الرائجة اليوم"
+                            } else {
+                                "أحدث أغاني وحفلات وأخبار رحمة رياض @RahmaRiad"
+                            }
+                        }
+                        onRunGroundedSearch(q)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = customTheme.surfaceVariant),
+                    border = BorderStroke(0.9.dp, YouTubeGold.copy(alpha = 0.7f)),
+                    shape = RoundedCornerShape(18.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("ai_search_more_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AutoAwesome,
+                        contentDescription = "بحث أكثر بالذكاء الاصطناعي",
+                        tint = YouTubeGold,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "بحث أكثر بالذكاء الاصطناعي",
+                        color = customTheme.textPrimary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            } else {
+                Spacer(modifier = Modifier.weight(1f))
             }
 
             if (searchQuery.isNotBlank()) {
@@ -292,7 +304,11 @@ fun HomeScreen(
                     .testTag("home_search_input"),
                 placeholder = {
                     Text(
-                        text = "ابحث عن أغنية أو كليب لرحمة رياض...",
+                        text = if (globalOpenSearchEnabled) {
+                            "ابحث عن أي أغنية، فيديو، فنان أو موضوع..."
+                        } else {
+                            "ابحث عن أغنية أو كليب لرحمة رياض..."
+                        },
                         color = customTheme.textSecondary,
                         fontSize = 13.sp,
                         maxLines = 1,
@@ -504,13 +520,15 @@ fun HomeScreen(
         }
 
         // Live Google / AI Grounded Search Card
-        GroundedSearchCard(
-            state = groundedSearchState,
-            onRetry = onRunGroundedSearch,
-            onDismiss = onDismissGroundedSearch,
-            onPlayMediaSource = onPlayExternalUrl,
-            customDomains = customLinkDomains
-        )
+        if (aiSearchEnabled) {
+            GroundedSearchCard(
+                state = groundedSearchState,
+                onRetry = onRunGroundedSearch,
+                onDismiss = onDismissGroundedSearch,
+                onPlayMediaSource = onPlayExternalUrl,
+                customDomains = customLinkDomains
+            )
+        }
 
         // Active Download Banner
         AnimatedVisibility(visible = activeDownloadSongId != null) {
@@ -606,7 +624,11 @@ fun HomeScreen(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "يمكنك تحديث القائمة، تغيير المصادر المفعّلة في الإعدادات، أو استخدام زر البحث بالذكاء الاصطناعي.",
+                        text = if (aiSearchEnabled) {
+                            "يمكنك تحديث القائمة، تغيير المصادر المفعّلة في الإعدادات، أو استخدام زر البحث بالذكاء الاصطناعي."
+                        } else {
+                            "يمكنك تحديث القائمة أو تغيير المصادر المفعّلة في الإعدادات."
+                        },
                         color = customTheme.textSecondary,
                         fontSize = 12.sp,
                         textAlign = TextAlign.Center
@@ -951,6 +973,7 @@ private fun ReelsShelfSection(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 4.dp, bottom = 12.dp)
+            .testTag("home_reels_shelf")
     ) {
         Row(
             modifier = Modifier
@@ -979,7 +1002,8 @@ private fun ReelsShelfSection(
                     text = if (showReelsCount) "مقاطع قصيرة • ريلز (${reels.size})" else "مقاطع قصيرة • ريلز",
                     color = customTheme.textPrimary,
                     fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.testTag("home_reels_header_text")
                 )
             }
             Text(

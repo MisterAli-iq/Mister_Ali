@@ -19,6 +19,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
@@ -28,6 +31,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -69,6 +73,11 @@ import com.example.ui.theme.CustomThemePalette
 import com.example.ui.theme.YouTubeGold
 import com.example.ui.theme.YouTubeRed
 
+private enum class LinkSourcesSubMode {
+    EXTERNAL_LINKS,
+    CUSTOM_LINK
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LinkSourcesSettingsSection(
@@ -81,11 +90,15 @@ fun LinkSourcesSettingsSection(
     onUpdateCustomSourceConfig: (LinkSourceConfig) -> Unit,
     onAddCustomDomain: (String) -> Unit,
     onRemoveCustomDomain: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onUpdateExternalLinksConfig: (LinkSourceConfig) -> Unit = {}
 ) {
+    var activeSubMode by remember { mutableStateOf(LinkSourcesSubMode.EXTERNAL_LINKS) }
     var expandedSourceKey by remember { mutableStateOf<String?>(null) }
     var customDomainInput by remember { mutableStateOf("") }
     var editingUrlSource by remember { mutableStateOf<LinkSourceType?>(null) }
+    var editingExternalUrl by remember { mutableStateOf(false) }
+    var editingCustomUrl by remember { mutableStateOf(false) }
     var editingUrlText by remember { mutableStateOf("") }
 
     Column(
@@ -93,48 +106,122 @@ fun LinkSourcesSettingsSection(
             .fillMaxWidth()
             .testTag("link_sources_settings_section")
     ) {
-        Card(
+        // Two dedicated separated buttons: External Links vs Custom Link
+        Row(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = customTheme.surface),
-            shape = RoundedCornerShape(14.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.padding(14.dp)) {
-                // Master "All Sources" Switch
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "الكل (تفعيل المصادر: يوتيوب، تيليجرام، إنستغرام)",
-                            color = customTheme.textPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "تحديد المواقع التي يشملها البحث وجلب الروابط داخل التطبيق",
-                            color = customTheme.textSecondary,
-                            fontSize = 11.sp
+            val externalSelected = activeSubMode == LinkSourcesSubMode.EXTERNAL_LINKS
+            Button(
+                onClick = { activeSubMode = LinkSourcesSubMode.EXTERNAL_LINKS },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (externalSelected) accentHex else customTheme.surfaceVariant
+                ),
+                border = if (externalSelected) null else BorderStroke(0.8.dp, customTheme.border),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("link_sources_external_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Public,
+                    contentDescription = "روابط خارجية",
+                    tint = if (externalSelected) Color.White else YouTubeGold,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "روابط خارجية",
+                    color = if (externalSelected) Color.White else customTheme.textPrimary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            val customSelected = activeSubMode == LinkSourcesSubMode.CUSTOM_LINK
+            Button(
+                onClick = { activeSubMode = LinkSourcesSubMode.CUSTOM_LINK },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (customSelected) accentHex else customTheme.surfaceVariant
+                ),
+                border = if (customSelected) null else BorderStroke(0.8.dp, customTheme.border),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("link_sources_custom_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Language,
+                    contentDescription = "رابط مخصص",
+                    tint = if (customSelected) Color.White else YouTubeGold,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "رابط مخصص",
+                    color = if (customSelected) Color.White else customTheme.textPrimary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        if (activeSubMode == LinkSourcesSubMode.EXTERNAL_LINKS) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("external_links_card"),
+                colors = CardDefaults.cardColors(containerColor = customTheme.surface),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    // Master "All Sources" Switch
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "الكل (تفعيل المصادر: يوتيوب، تيليجرام، إنستغرام، ساوند كلاود، روابط خارجية)",
+                                color = customTheme.textPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "تحديد المواقع الخارجية التي يشملها البحث وجلب الروابط",
+                                color = customTheme.textSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Switch(
+                            checked = settings.allLinkSourcesEnabled,
+                            onCheckedChange = onSetAllEnabled,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = accentHex
+                            ),
+                            modifier = Modifier.testTag("link_sources_all_switch")
                         )
                     }
-                    Switch(
-                        checked = settings.allLinkSourcesEnabled,
-                        onCheckedChange = onSetAllEnabled,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = accentHex
-                        ),
-                        modifier = Modifier.testTag("link_sources_all_switch")
-                    )
-                }
 
-                Spacer(modifier = Modifier.height(10.dp))
-                HorizontalDivider(color = customTheme.border, thickness = 0.5.dp)
-                Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(color = customTheme.border, thickness = 0.5.dp)
+                    Spacer(modifier = Modifier.height(8.dp))
 
-                // Supported Official Source Cards: YouTube, Telegram, Instagram (Custom Link sits separately below)
-                val platformSources = LinkSourceType.supportedPlatforms
+                    // Supported Official External Source Cards: YouTube, Telegram, Instagram, SoundCloud
+                    val platformSources = LinkSourceType.supportedPlatforms
                 platformSources.forEachIndexed { idx, source ->
                     val cfg = settings.configFor(source)
                     val isExpanded = expandedSourceKey == source.key
@@ -179,7 +266,7 @@ fun LinkSourcesSettingsSection(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "${source.subtitleArabic} • ${shortQualityLabel(cfg.quality)} • ${cfg.targetCategory.displayName}",
+                                    text = source.subtitleArabic,
                                     color = customTheme.textSecondary,
                                     fontSize = 10.sp,
                                     maxLines = 1,
@@ -286,167 +373,388 @@ fun LinkSourcesSettingsSection(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
-                HorizontalDivider(color = customTheme.border, thickness = 0.5.dp)
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(6.dp))
 
-                // Custom Website / Domain Section
-                val customExpanded = expandedSourceKey == "CUSTOM"
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                // Dedicated External Links Source Card ("روابط خارجية") like the other link sources
+                val extCfg = settings.externalLinksConfig
+                val extExpanded = expandedSourceKey == "EXTERNAL_LINKS"
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(customTheme.surfaceVariant)
+                        .border(
+                            width = 0.6.dp,
+                            color = if (extCfg.enabled) accentHex.copy(alpha = 0.35f) else customTheme.border,
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .testTag("link_source_card_external")
                 ) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable {
-                                expandedSourceKey = if (customExpanded) null else "CUSTOM"
-                            }
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Language,
+                            imageVector = Icons.Default.Public,
                             contentDescription = null,
-                            tint = YouTubeGold,
+                            tint = if (extCfg.enabled) YouTubeGold else customTheme.textSecondary,
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Column {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    expandedSourceKey = if (extExpanded) null else "EXTERNAL_LINKS"
+                                }
+                        ) {
                             Text(
-                                text = "رابط مخصص (مواقع إضافية)",
+                                text = "روابط خارجية",
                                 color = customTheme.textPrimary,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "أضف أي نطاق موقع مثل vimeo.com أو dailymotion.com",
+                                text = "روابط الويب والمواقع العامة",
                                 color = customTheme.textSecondary,
-                                fontSize = 10.sp
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                        }
+
+                        IconButton(
+                            onClick = {
+                                expandedSourceKey = if (extExpanded) null else "EXTERNAL_LINKS"
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("link_source_expand_external")
+                        ) {
+                            Icon(
+                                imageVector = if (extExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = "إعدادات روابط خارجية",
+                                tint = customTheme.textSecondary
+                            )
+                        }
+
+                        Switch(
+                            checked = extCfg.enabled,
+                            onCheckedChange = { onUpdateExternalLinksConfig(extCfg.copy(enabled = it)) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = accentHex
+                            ),
+                            modifier = Modifier.testTag("link_source_switch_external")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Link,
+                                contentDescription = null,
+                                tint = YouTubeGold,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = extCfg.customUrl.ifBlank { "يدعم جميع روابط البث المباشر ومشغلات الويب العامة" },
+                                color = if (extCfg.customUrl.isNotBlank()) YouTubeGold else customTheme.textSecondary,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(customTheme.background)
+                                .border(0.7.dp, accentHex.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                                .clickable {
+                                    editingExternalUrl = true
+                                    editingUrlText = extCfg.customUrl
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .testTag("link_source_edit_url_external")
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = "تعديل رابط خارجي",
+                                    tint = accentHex,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "تعديل الرابط",
+                                    color = customTheme.textPrimary,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
 
-                    IconButton(
-                        onClick = { expandedSourceKey = if (customExpanded) null else "CUSTOM" },
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Tune,
-                            contentDescription = "إعدادات الروابط المخصصة",
-                            tint = customTheme.textSecondary,
-                            modifier = Modifier.size(18.dp)
+                    AnimatedVisibility(visible = extExpanded) {
+                        PerSourceOptionsPanel(
+                            config = extCfg,
+                            accentHex = accentHex,
+                            customTheme = customTheme,
+                            onUpdateConfig = onUpdateExternalLinksConfig
                         )
                     }
-
-                    Switch(
-                        checked = settings.customSourceConfig.enabled,
-                        onCheckedChange = {
-                            onUpdateCustomSourceConfig(settings.customSourceConfig.copy(enabled = it))
-                        },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = accentHex
-                        ),
-                        modifier = Modifier.testTag("link_source_switch_custom")
-                    )
                 }
-
-                AnimatedVisibility(visible = customExpanded) {
-                    PerSourceOptionsPanel(
-                        config = settings.customSourceConfig,
-                        accentHex = accentHex,
-                        customTheme = customTheme,
-                        onUpdateConfig = onUpdateCustomSourceConfig
-                    )
                 }
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = customDomainInput,
-                        onValueChange = { customDomainInput = it },
-                        placeholder = {
-                            Text(
-                                text = "مثال: vimeo.com",
-                                color = customTheme.textSecondary,
-                                fontSize = 12.sp
+            }
+        } else {
+            // Separate Custom Link Card ("رابط مخصص")
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("custom_link_card"),
+                colors = CardDefaults.cardColors(containerColor = customTheme.surface),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    val customExpanded = expandedSourceKey == "CUSTOM"
+                    val customCfg = settings.customSourceConfig
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    expandedSourceKey = if (customExpanded) null else "CUSTOM"
+                                }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Language,
+                                contentDescription = null,
+                                tint = if (customCfg.enabled) YouTubeGold else customTheme.textSecondary,
+                                modifier = Modifier.size(20.dp)
                             )
-                        },
-                        singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = accentHex,
-                            unfocusedBorderColor = customTheme.border,
-                            focusedTextColor = customTheme.textPrimary,
-                            unfocusedTextColor = customTheme.textPrimary
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("custom_link_domain_input")
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Button(
-                        onClick = {
-                            if (customDomainInput.isNotBlank()) {
-                                onAddCustomDomain(customDomainInput)
-                                customDomainInput = ""
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = accentHex),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .height(50.dp)
-                            .testTag("add_custom_domain_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = "إضافة موقع مخصص",
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("إضافة", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-
-                if (settings.customLinkDomains.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        settings.customLinkDomains.forEach { domain ->
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(customTheme.surfaceVariant)
-                                    .border(0.7.dp, accentHex.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
-                                    .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
                                 Text(
-                                    text = domain,
+                                    text = "رابط مخصص (مواقع إضافية)",
                                     color = customTheme.textPrimary,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
                                 )
-                                IconButton(
-                                    onClick = { onRemoveCustomDomain(domain) },
-                                    modifier = Modifier.size(28.dp)
+                                Text(
+                                    text = "النطاقات المضافة (${settings.customLinkDomains.size})",
+                                    color = customTheme.textSecondary,
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = { expandedSourceKey = if (customExpanded) null else "CUSTOM" },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("link_source_expand_custom")
+                        ) {
+                            Icon(
+                                imageVector = if (customExpanded) Icons.Default.ExpandLess else Icons.Default.Tune,
+                                contentDescription = "إعدادات الروابط المخصصة",
+                                tint = customTheme.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        Switch(
+                            checked = customCfg.enabled,
+                            onCheckedChange = {
+                                onUpdateCustomSourceConfig(customCfg.copy(enabled = it))
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = accentHex
+                            ),
+                            modifier = Modifier.testTag("link_source_switch_custom")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Link,
+                                contentDescription = null,
+                                tint = YouTubeGold,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = customCfg.customUrl.ifBlank { "أضف أي نطاق موقع مثل vimeo.com أو رابطاً مثبتاً" },
+                                color = if (customCfg.customUrl.isNotBlank()) YouTubeGold else customTheme.textSecondary,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(customTheme.background)
+                                .border(0.7.dp, accentHex.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                                .clickable {
+                                    editingCustomUrl = true
+                                    editingUrlText = customCfg.customUrl
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .testTag("link_source_edit_url_custom")
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = "تعديل الرابط المخصص",
+                                    tint = accentHex,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "تعديل الرابط",
+                                    color = customTheme.textPrimary,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(visible = customExpanded) {
+                        PerSourceOptionsPanel(
+                            config = customCfg,
+                            accentHex = accentHex,
+                            customTheme = customTheme,
+                            onUpdateConfig = onUpdateCustomSourceConfig
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = customDomainInput,
+                            onValueChange = { customDomainInput = it },
+                            placeholder = {
+                                Text(
+                                    text = "مثال: vimeo.com",
+                                    color = customTheme.textSecondary,
+                                    fontSize = 12.sp
+                                )
+                            },
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = accentHex,
+                                unfocusedBorderColor = customTheme.border,
+                                focusedTextColor = customTheme.textPrimary,
+                                unfocusedTextColor = customTheme.textPrimary
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("custom_link_domain_input")
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                if (customDomainInput.isNotBlank()) {
+                                    onAddCustomDomain(customDomainInput)
+                                    customDomainInput = ""
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = accentHex),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .height(50.dp)
+                                .testTag("add_custom_domain_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = "إضافة موقع مخصص",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("إضافة", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    if (settings.customLinkDomains.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            settings.customLinkDomains.forEach { domain ->
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(customTheme.surfaceVariant)
+                                        .border(0.7.dp, accentHex.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                                        .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = "حذف $domain",
-                                        tint = YouTubeRed,
-                                        modifier = Modifier.size(14.dp)
+                                    Text(
+                                        text = domain,
+                                        color = customTheme.textPrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
                                     )
+                                    IconButton(
+                                        onClick = { onRemoveCustomDomain(domain) },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "حذف $domain",
+                                            tint = YouTubeRed,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
+                    } else {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "لم تتم إضافة روابط أو نطاقات مخصصة بعد.",
+                            color = customTheme.textSecondary,
+                            fontSize = 11.sp
+                        )
                     }
                 }
             }
@@ -538,6 +846,94 @@ fun LinkSourcesSettingsSection(
             }
         )
     }
+
+    if (editingExternalUrl || editingCustomUrl) {
+        val isCustomMode = editingCustomUrl
+        val currentCfg = if (isCustomMode) settings.customSourceConfig else settings.externalLinksConfig
+        AlertDialog(
+            onDismissRequest = {
+                editingExternalUrl = false
+                editingCustomUrl = false
+            },
+            containerColor = customTheme.surface,
+            title = {
+                Text(
+                    text = if (isCustomMode) "تعديل الرابط المخصص" else "تعديل رابط خارجي افتراضي",
+                    color = customTheme.textPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
+                )
+            },
+            text = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = if (isCustomMode) {
+                            "حدّد رابطاً مخصصاً مثبتاً (مثال: https://vimeo.com/...):"
+                        } else {
+                            "حدّد رابط ويب خارجي افتراضي للمتابعة أو التشغيل السريع:"
+                        },
+                        color = customTheme.textSecondary,
+                        fontSize = 12.sp
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = editingUrlText,
+                        onValueChange = { editingUrlText = it },
+                        placeholder = {
+                            Text(
+                                text = "https://...",
+                                color = customTheme.textSecondary,
+                                fontSize = 12.sp
+                            )
+                        },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = accentHex,
+                            unfocusedBorderColor = customTheme.border,
+                            focusedTextColor = customTheme.textPrimary,
+                            unfocusedTextColor = customTheme.textPrimary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("edit_source_url_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = editingUrlText.trim()
+                        val normalized = if (trimmed.isBlank()) {
+                            ""
+                        } else {
+                            LinkValidator.sanitizeAndAutoCorrect(trimmed).ifBlank { trimmed }
+                        }
+                        if (isCustomMode) {
+                            onUpdateCustomSourceConfig(currentCfg.copy(customUrl = normalized))
+                        } else {
+                            onUpdateExternalLinksConfig(currentCfg.copy(customUrl = normalized))
+                        }
+                        editingExternalUrl = false
+                        editingCustomUrl = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = accentHex),
+                    modifier = Modifier.testTag("save_source_url_button")
+                ) {
+                    Text("حفظ الرابط", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        editingExternalUrl = false
+                        editingCustomUrl = false
+                    }
+                ) {
+                    Text("إلغاء", color = customTheme.textSecondary)
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -553,109 +949,6 @@ private fun PerSourceOptionsPanel(
             .padding(top = 8.dp)
     ) {
         HorizontalDivider(color = customTheme.border, thickness = 0.5.dp)
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Text(
-            text = "الجودة الافتراضية لهذا المصدر",
-            color = customTheme.textSecondary,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            PreferredQuality.entries.forEach { q ->
-                val selected = config.quality == q
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (selected) accentHex else customTheme.background)
-                        .clickable { onUpdateConfig(config.copy(quality = q)) }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        text = shortQualityLabel(q),
-                        color = if (selected) Color.White else customTheme.textSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Text(
-            text = "فئة الحفظ التلقائية",
-            color = customTheme.textSecondary,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            SongCategory.entries.filter { it != SongCategory.ALL }.forEach { cat ->
-                val selected = config.targetCategory == cat
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (selected) accentHex else customTheme.background)
-                        .clickable { onUpdateConfig(config.copy(targetCategory = cat)) }
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                ) {
-                    Text(
-                        text = cat.displayName,
-                        color = if (selected) Color.White else customTheme.textSecondary,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Text(
-            text = "نوع الوسائط",
-            color = customTheme.textSecondary,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            LocalMediaType.entries.forEach { mt ->
-                val selected = config.mediaType == mt
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (selected) accentHex else customTheme.background)
-                        .clickable { onUpdateConfig(config.copy(mediaType = mt)) }
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                ) {
-                    Text(
-                        text = mt.titleArabic,
-                        color = if (selected) Color.White else customTheme.textSecondary,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-        }
-
         Spacer(modifier = Modifier.height(8.dp))
 
         Row(

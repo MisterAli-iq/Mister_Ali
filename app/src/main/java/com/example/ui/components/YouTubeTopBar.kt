@@ -18,6 +18,7 @@ import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -42,6 +43,7 @@ fun YouTubeTopBar(
     favoritesCount: Int = 0,
     isGridView: Boolean,
     onNotificationClick: () -> Unit,
+    onSettingsClick: () -> Unit = {},
     onFavoritesClick: () -> Unit = {},
     onToggleGridView: () -> Unit,
     modifier: Modifier = Modifier
@@ -101,10 +103,10 @@ fun YouTubeTopBar(
                 )
             }
 
-            // Top Bar Buttons: Favorites Heart + Notifications Bell + View Type Toggle (Grid / List)
+            // Top Bar Buttons: Favorites Heart + Notifications Bell + Settings + View Type Toggle (Grid / List)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(0.dp)
             ) {
                 IconButton(
                     onClick = onFavoritesClick,
@@ -164,6 +166,19 @@ fun YouTubeTopBar(
                             tint = customTheme.textPrimary
                         )
                     }
+                }
+
+                IconButton(
+                    onClick = onSettingsClick,
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .testTag("top_bar_settings_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = "الإعدادات",
+                        tint = customTheme.textPrimary
+                    )
                 }
 
                 IconButton(
