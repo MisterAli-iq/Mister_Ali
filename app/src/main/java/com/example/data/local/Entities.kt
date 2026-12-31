@@ -6,7 +6,17 @@ import androidx.room.PrimaryKey
 @Entity(tableName = "favorites")
 data class FavoriteEntity(
     @PrimaryKey val songId: String,
-    val addedAt: Long = System.currentTimeMillis()
+    val addedAt: Long = System.currentTimeMillis(),
+    val titleSnapshot: String = "",
+    val thumbnailUrl: String = "",
+    val youtubeVideoId: String = "",
+    val externalUrl: String = "",
+    val durationFormatted: String = "",
+    val viewsCount: String = "",
+    val channelName: String = "",
+    val channelHandle: String = "",
+    val isShort: Boolean = false,
+    val mediaType: String = "VIDEO"
 )
 
 @Entity(tableName = "downloads")
@@ -18,7 +28,20 @@ data class DownloadEntity(
     val fileSizeFormatted: String,
     val downloadedAt: Long,
     val durationFormatted: String,
-    val localFilePath: String
+    val localFilePath: String,
+    val status: String = "COMPLETED",
+    val progressPercent: Int = 100,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = -1L,
+    val sourceUrl: String = "",
+    val youtubeVideoId: String = "",
+    val thumbnailUrl: String = "",
+    val thumbnailLocalPath: String = "",
+    val downloadQuality: String = "HIGH",
+    val errorMessage: String = "",
+    val isShort: Boolean = false,
+    val channelName: String = "",
+    val folderName: String = ""
 )
 
 @Entity(tableName = "notifications")
@@ -46,7 +69,14 @@ data class LocalFileEntity(
     val folderName: String = "موسيقى جهازي",
     val sizeBytes: Long = 0L,
     val dateModified: Long = 0L,
-    val addedAt: Long = System.currentTimeMillis()
+    val addedAt: Long = System.currentTimeMillis(),
+    val publisherName: String = "",
+    val durationMs: Long = 0L,
+    val widthPx: Int = 0,
+    val heightPx: Int = 0,
+    val frameRateFps: Float = 0f,
+    val folderPath: String = "",
+    val thumbnailLocalPath: String = ""
 )
 
 @Entity(tableName = "playlists")
@@ -68,7 +98,17 @@ data class PlaylistItemEntity(
 @Entity(tableName = "recent_played")
 data class RecentPlayedEntity(
     @PrimaryKey val songId: String,
-    val playedAt: Long = System.currentTimeMillis()
+    val playedAt: Long = System.currentTimeMillis(),
+    val titleSnapshot: String = "",
+    val thumbnailUrl: String = "",
+    val youtubeVideoId: String = "",
+    val externalUrl: String = "",
+    val durationFormatted: String = "",
+    val viewsCount: String = "",
+    val channelName: String = "",
+    val channelHandle: String = "",
+    val isShort: Boolean = false,
+    val mediaType: String = "VIDEO"
 )
 
 @Entity(tableName = "imported_media")
@@ -106,7 +146,9 @@ data class CachedChannelMediaEntity(
     val channelAvatarUrl: String = "",
     val durationText: String = "",
     val likesCount: String = "",
-    val fetchedAt: Long = System.currentTimeMillis()
+    val fetchedAt: Long = System.currentTimeMillis(),
+    val isUpcomingPremiere: Boolean = false,
+    val premiereStartTimeMs: Long = 0L
 )
 
 @Entity(tableName = "reel_comments")

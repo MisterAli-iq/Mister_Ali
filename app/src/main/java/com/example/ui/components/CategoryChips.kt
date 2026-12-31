@@ -28,9 +28,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.model.BasimSuggestionTopic
 import com.example.model.SongCategory
 import com.example.ui.theme.LocalCustomTheme
-import com.example.ui.theme.YouTubeGold
 
 @Composable
 fun CategoryChips(
@@ -38,15 +38,16 @@ fun CategoryChips(
     onCategorySelected: (SongCategory) -> Unit,
     hideBar: Boolean = false,
     hiddenCategories: Set<SongCategory> = emptySet(),
+    basimMode: Boolean = false,
+    selectedBasimTopic: BasimSuggestionTopic? = null,
+    onBasimTopicSelected: (BasimSuggestionTopic?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     if (hideBar) return
 
     val customTheme = LocalCustomTheme.current
+    val accentColor = customTheme.artistAccent
     val scrollState = rememberScrollState()
-    val visibleCategories = SongCategory.entries.filter { cat ->
-        cat == SongCategory.ALL || !hiddenCategories.contains(cat)
-    }
 
     Row(
         modifier = modifier
@@ -60,51 +61,111 @@ fun CategoryChips(
     ) {
         Box(modifier = Modifier.padding(start = 8.dp))
 
-        visibleCategories.forEach { category ->
-            val isSelected = category == selectedCategory
-            val isSearchTag = category.searchTagQuery() != null
-            val bgColor = if (isSelected) {
-                if (customTheme.isDark) Color.White else Color(0xFF141414)
-            } else {
-                customTheme.surfaceVariant
-            }
-            val textColor = if (isSelected) {
-                if (customTheme.isDark) Color.Black else Color.White
-            } else {
-                customTheme.textPrimary
-            }
-
+        if (basimMode) {
+            val allSelected = selectedBasimTopic == null
             Box(
                 modifier = Modifier
                     .defaultMinSize(minHeight = 36.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(bgColor)
+                    .background(if (allSelected) accentColor else customTheme.surfaceVariant)
                     .border(
-                        width = if (isSelected) 0.dp else 0.5.dp,
-                        color = if (isSelected) Color.Transparent else customTheme.border,
+                        width = if (allSelected) 0.dp else 0.5.dp,
+                        color = if (allSelected) Color.Transparent else customTheme.border,
                         shape = RoundedCornerShape(8.dp)
                     )
-                    .clickable { onCategorySelected(category) }
+                    .clickable { onBasimTopicSelected(null) }
                     .padding(horizontal = 14.dp, vertical = 7.dp)
-                    .testTag("category_chip_${category.name.lowercase()}"),
+                    .testTag("category_chip_all"),
                 contentAlignment = Alignment.Center
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (isSearchTag) {
+                Text(
+                    text = SongCategory.ALL.displayName,
+                    color = if (allSelected) Color.White else customTheme.textPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = if (allSelected) FontWeight.Bold else FontWeight.Medium
+                )
+            }
+
+            BasimSuggestionTopic.entries.forEach { topic ->
+                val isSelected = selectedBasimTopic == topic
+                val bgColor = if (isSelected) accentColor else customTheme.surfaceVariant
+                val textColor = if (isSelected) Color.White else customTheme.textPrimary
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 36.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(bgColor)
+                        .border(
+                            width = if (isSelected) 0.dp else 0.5.dp,
+                            color = if (isSelected) Color.Transparent else customTheme.border,
+                            shape = RoundedCornerShape(8.dp)
+                        )
+                        .clickable { onBasimTopicSelected(topic) }
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                        .testTag("basim_topic_chip_${topic.name.lowercase()}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             imageVector = Icons.Default.Search,
                             contentDescription = null,
-                            tint = if (isSelected) textColor else YouTubeGold,
+                            tint = if (isSelected) textColor else accentColor,
                             modifier = Modifier.size(13.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = topic.labelArabic,
+                            color = textColor,
+                            fontSize = 13.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                        )
                     }
-                    Text(
-                        text = category.displayName,
-                        color = textColor,
-                        fontSize = 13.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                    )
+                }
+            }
+        } else {
+            val visibleCategories = SongCategory.entries.filter { cat ->
+                cat != SongCategory.IMPORTED &&
+                    (cat == SongCategory.ALL || !hiddenCategories.contains(cat))
+            }
+
+            visibleCategories.forEach { category ->
+                val isSelected = category == selectedCategory
+                val isSearchTag = category.searchTagQuery(basimKarbalaiPriority = false) != null
+                val bgColor = if (isSelected) accentColor else customTheme.surfaceVariant
+                val textColor = if (isSelected) Color.White else customTheme.textPrimary
+
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 36.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(bgColor)
+                        .border(
+                            width = if (isSelected) 0.dp else 0.5.dp,
+                            color = if (isSelected) Color.Transparent else customTheme.border,
+                            shape = RoundedCornerShape(8.dp)
+                        )
+                        .clickable { onCategorySelected(category) }
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                        .testTag("category_chip_${category.name.lowercase()}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (isSearchTag) {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = null,
+                                tint = if (isSelected) textColor else accentColor,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
+                        Text(
+                            text = category.displayTitle(false),
+                            color = textColor,
+                            fontSize = 13.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                        )
+                    }
                 }
             }
         }

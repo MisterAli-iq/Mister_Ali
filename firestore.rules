@@ -40,6 +40,48 @@ service cloud.firestore {
              data.songTitle is string && data.songTitle.size() >= 1 && data.songTitle.size() <= 200;
     }
 
+    function isValidUserSubscription(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.channelKey is string && isValidId(data.channelKey) &&
+             data.channelTitle is string && data.channelTitle.size() >= 1 && data.channelTitle.size() <= 200 &&
+             (!('channelId' in data) || (data.channelId is string && data.channelId.size() <= 128)) &&
+             (!('channelHandle' in data) || (data.channelHandle is string && data.channelHandle.size() <= 120)) &&
+             (!('avatarUrl' in data) || data.avatarUrl == null || (data.avatarUrl is string && data.avatarUrl.size() <= 1000)) &&
+             (!('subscriberCountText' in data) || (data.subscriberCountText is string && data.subscriberCountText.size() <= 80));
+    }
+
+    function isValidUserDownload(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.downloadKey is string && isValidId(data.downloadKey) &&
+             data.songId is string && data.songId.size() >= 1 && data.songId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 250 &&
+             data.downloadType is string && (data.downloadType == 'FULL_VIDEO' || data.downloadType == 'AUDIO_ONLY') &&
+             (!('youtubeVideoId' in data) || (data.youtubeVideoId is string && data.youtubeVideoId.size() <= 64)) &&
+             (!('sourceUrl' in data) || (data.sourceUrl is string && data.sourceUrl.size() <= 1000)) &&
+             (!('thumbnailUrl' in data) || (data.thumbnailUrl is string && data.thumbnailUrl.size() <= 1000)) &&
+             (!('channelName' in data) || (data.channelName is string && data.channelName.size() <= 200)) &&
+             (!('durationFormatted' in data) || (data.durationFormatted is string && data.durationFormatted.size() <= 32)) &&
+             (!('fileSizeFormatted' in data) || (data.fileSizeFormatted is string && data.fileSizeFormatted.size() <= 40)) &&
+             (!('downloadQuality' in data) || (data.downloadQuality is string && data.downloadQuality.size() <= 40)) &&
+             (!('shortClip' in data) || data.shortClip is bool);
+    }
+
+    function isValidUserWatchHistory(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.historyKey is string && isValidId(data.historyKey) &&
+             data.songId is string && data.songId.size() >= 1 && data.songId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 250 &&
+             (!('youtubeVideoId' in data) || (data.youtubeVideoId is string && data.youtubeVideoId.size() <= 64)) &&
+             (!('externalUrl' in data) || (data.externalUrl is string && data.externalUrl.size() <= 1000)) &&
+             (!('thumbnailUrl' in data) || (data.thumbnailUrl is string && data.thumbnailUrl.size() <= 1000)) &&
+             (!('durationFormatted' in data) || (data.durationFormatted is string && data.durationFormatted.size() <= 32)) &&
+             (!('viewsCount' in data) || (data.viewsCount is string && data.viewsCount.size() <= 80)) &&
+             (!('channelName' in data) || (data.channelName is string && data.channelName.size() <= 200)) &&
+             (!('channelHandle' in data) || (data.channelHandle is string && data.channelHandle.size() <= 120)) &&
+             (!('mediaType' in data) || (data.mediaType is string && (data.mediaType == 'VIDEO' || data.mediaType == 'AUDIO'))) &&
+             (!('shortClip' in data) || data.shortClip is bool);
+    }
+
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
 
@@ -51,10 +93,10 @@ service cloud.firestore {
                        isValidUserProfile(incoming());
 
       allow update: if isOwner(userId) && isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'updatedAt']) &&
-                       isValidUserProfile(incoming());
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'updatedAt']);
 
       allow delete: if isOwner(userId) && isValidId(userId);
 
@@ -71,6 +113,78 @@ service cloud.firestore {
                          isValidUserFavorite(incoming());
 
         allow delete: if isOwner(userId) && isValidId(songId);
+      }
+
+      match /subscriptions/{channelKey} {
+        allow get: if isOwner(userId) && isValidId(channelKey);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) && isValidId(channelKey) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().channelKey == channelKey &&
+                         incoming().keys().hasAll(['userId', 'channelKey', 'channelTitle', 'subscribedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'channelKey', 'channelId', 'channelTitle', 'channelHandle', 'avatarUrl', 'subscriberCountText', 'subscribedAt', 'updatedAt']) &&
+                         incoming().subscribedAt is timestamp && incoming().subscribedAt <= request.time &&
+                         (!('updatedAt' in incoming()) || (incoming().updatedAt is timestamp && incoming().updatedAt <= request.time)) &&
+                         isValidUserSubscription(incoming());
+
+        allow update: if isOwner(userId) && isValidId(channelKey) &&
+                         isValidUserSubscription(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().channelKey == existing().channelKey &&
+                         incoming().subscribedAt == existing().subscribedAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['channelId', 'channelTitle', 'channelHandle', 'avatarUrl', 'subscriberCountText', 'updatedAt']) &&
+                         (!('updatedAt' in incoming()) || (incoming().updatedAt is timestamp && incoming().updatedAt <= request.time));
+
+        allow delete: if isOwner(userId) && isValidId(channelKey);
+      }
+
+      match /downloads/{downloadKey} {
+        allow get: if isOwner(userId) && isValidId(downloadKey);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) && isValidId(downloadKey) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().downloadKey == downloadKey &&
+                         incoming().keys().hasAll(['userId', 'downloadKey', 'songId', 'title', 'downloadType', 'downloadedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'downloadKey', 'songId', 'title', 'downloadType', 'youtubeVideoId', 'sourceUrl', 'thumbnailUrl', 'channelName', 'durationFormatted', 'fileSizeFormatted', 'downloadQuality', 'shortClip', 'downloadedAt', 'updatedAt']) &&
+                         incoming().downloadedAt is timestamp && incoming().downloadedAt <= request.time &&
+                         (!('updatedAt' in incoming()) || (incoming().updatedAt is timestamp && incoming().updatedAt <= request.time)) &&
+                         isValidUserDownload(incoming());
+
+        allow update: if isOwner(userId) && isValidId(downloadKey) &&
+                         isValidUserDownload(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().downloadKey == existing().downloadKey &&
+                         incoming().downloadedAt == existing().downloadedAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['songId', 'title', 'downloadType', 'youtubeVideoId', 'sourceUrl', 'thumbnailUrl', 'channelName', 'durationFormatted', 'fileSizeFormatted', 'downloadQuality', 'shortClip', 'updatedAt']) &&
+                         (!('updatedAt' in incoming()) || (incoming().updatedAt is timestamp && incoming().updatedAt <= request.time));
+
+        allow delete: if isOwner(userId) && isValidId(downloadKey);
+      }
+
+      match /watch_history/{historyKey} {
+        allow get: if isOwner(userId) && isValidId(historyKey);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) && isValidId(historyKey) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().historyKey == historyKey &&
+                         incoming().keys().hasAll(['userId', 'historyKey', 'songId', 'title', 'createdAt', 'playedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'historyKey', 'songId', 'title', 'youtubeVideoId', 'externalUrl', 'thumbnailUrl', 'durationFormatted', 'viewsCount', 'channelName', 'channelHandle', 'mediaType', 'shortClip', 'createdAt', 'playedAt']) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().playedAt is timestamp && incoming().playedAt <= request.time &&
+                         isValidUserWatchHistory(incoming());
+
+        allow update: if isOwner(userId) && isValidId(historyKey) &&
+                         isValidUserWatchHistory(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().historyKey == existing().historyKey &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['songId', 'title', 'youtubeVideoId', 'externalUrl', 'thumbnailUrl', 'durationFormatted', 'viewsCount', 'channelName', 'channelHandle', 'mediaType', 'shortClip', 'playedAt']) &&
+                         incoming().playedAt is timestamp && incoming().playedAt <= request.time;
+
+        allow delete: if isOwner(userId) && isValidId(historyKey);
       }
     }
   }

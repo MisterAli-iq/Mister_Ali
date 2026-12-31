@@ -8,6 +8,7 @@ import android.os.Looper
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -32,14 +33,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.PlayCircleOutline
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -71,19 +71,24 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.ContentFrame
+import androidx.media3.ui.compose.SURFACE_TYPE_SURFACE_VIEW
 import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.remote.MediaStreamResolver
+import com.example.media.PairedAudioRegistry
+import com.example.media.PlaybackHeaderRegistry
 import com.example.ui.theme.YouTubeGold
 import com.example.ui.theme.YouTubeRed
 import kotlinx.coroutines.delay
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 private const val PLAYER_TAG = "NativeMediaPlayerView"
-private const val SNIFFER_TIMEOUT_MS = 6_000L
+private const val SNIFFER_TIMEOUT_MS = 9_500L
 
 private fun emptySnifferResponse(): WebResourceResponse =
     WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
@@ -115,8 +120,34 @@ internal fun shouldBlockSnifferSubresource(url: String): Boolean {
         path.endsWith(".woff2") ||
         path.endsWith(".ttf") ||
         path.endsWith(".otf") ||
-        path.endsWith(".eot") ||
-        path.endsWith(".css")
+        path.endsWith(".eot")
+}
+
+private val webViewRendererCrashed = AtomicBoolean(false)
+
+internal fun markWebViewRendererCrashed() {
+    webViewRendererCrashed.set(true)
+}
+
+internal fun resetWebViewRendererHealthForTest() {
+    webViewRendererCrashed.set(false)
+}
+
+/**
+ * Returns false when Chromium's WebView renderer process is unsafe to launch:
+ * - Any session where `onRenderProcessGone` already triggered once (circuit breaker).
+ * - Virtualized/streaming emulators without a DRM render node (`/dev/dri/renderD*`), where
+ *   Chromium's renderer crashes with `aw_browser_terminator.cc: Renderer process crash detected (code -1)`.
+ */
+internal fun isWebViewRendererSafeToLaunch(): Boolean {
+    if (webViewRendererCrashed.get()) return false
+    if (com.example.data.cache.AppCacheManager.shouldAvoidHardwareGpuBuffers()) return false
+    return true
+}
+
+internal fun isRunningOnEmulator(): Boolean {
+    return com.example.data.cache.AppCacheManager.isLikelyEmulator() ||
+        com.example.data.cache.AppCacheManager.shouldAvoidHardwareGpuBuffers()
 }
 
 internal fun safelyDestroyWebView(
@@ -129,10 +160,10 @@ internal fun safelyDestroyWebView(
     runCatching {
         (webView.parent as? ViewGroup)?.removeView(webView)
         if (!fromRenderProcessGone) {
-            webView.stopLoading()
-            webView.onPause()
-            webView.clearHistory()
-            webView.webViewClient = WebViewClient()
+            runCatching { webView.stopLoading() }
+            runCatching { webView.onPause() }
+            runCatching { webView.clearHistory() }
+            runCatching { webView.webViewClient = WebViewClient() }
         }
         webView.webChromeClient = null
         webView.removeAllViews()
@@ -145,6 +176,18 @@ internal fun safelyDestroyWebView(
         }
     }.onFailure { err ->
         Log.w(PLAYER_TAG, "WebView cleanup ignored: ${err.message}")
+    }
+}
+
+@OptIn(UnstableApi::class)
+internal fun resolvePreferredVideoSurfaceType(
+    preferTextureView: Boolean = false,
+    runningOnEmulator: Boolean = isRunningOnEmulator()
+): Int {
+    return if (preferTextureView || runningOnEmulator) {
+        SURFACE_TYPE_TEXTURE_VIEW
+    } else {
+        SURFACE_TYPE_SURFACE_VIEW
     }
 }
 
@@ -164,30 +207,27 @@ fun NativeMediaPlayerView(
     contentScale: ContentScale = ContentScale.Fit,
     onRetry: () -> Unit = {},
     onLowerQuality: (() -> Unit)? = null,
-    onClearCache: (() -> Unit)? = null,
-    onSwitchAlternativePlayer: (() -> Unit)? = null,
+    lowerQualityLabel: String? = null,
     onStreamCaptured: ((String, Map<String, String>) -> Unit)? = null,
     onSnifferFailed: (() -> Unit)? = null,
+    preferTextureView: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    val resolvedSurfaceType = remember(preferTextureView) {
+        resolvePreferredVideoSurfaceType(preferTextureView = preferTextureView)
+    }
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black),
         contentAlignment = Alignment.Center
     ) {
-        if (useWebFallback && !fallbackEmbedUrl.isNullOrBlank()) {
-            SilentEmbeddedWebPlayer(
-                embedUrl = fallbackEmbedUrl,
-                thumbnailUrl = thumbnailUrl,
-                onRetryNativeStream = onRetry,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else if (player != null && errorMessage == null) {
+        // Always render inside the app's built-in ExoPlayer video player (never switch to an external web page)
+        if (player != null && errorMessage == null) {
             ContentFrame(
                 player = player,
                 modifier = Modifier.fillMaxSize(),
-                surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
+                surfaceType = resolvedSurfaceType,
                 contentScale = contentScale,
                 shutter = {
                     Box(
@@ -199,8 +239,8 @@ fun NativeMediaPlayerView(
             )
         }
 
-        // Hidden headless WebView stream-capture backup (captures real .mp4 / .m3u8 for native ExoPlayer)
-        if (!snifferTargetUrl.isNullOrBlank() && !useWebFallback && errorMessage == null && onStreamCaptured != null) {
+        // Hidden headless WebView stream-capture backup (captures real .mp4 / .m3u8 / DASH video+audio for built-in ExoPlayer)
+        if (!snifferTargetUrl.isNullOrBlank() && errorMessage == null && onStreamCaptured != null) {
             HiddenWebStreamSniffer(
                 targetUrl = snifferTargetUrl,
                 onStreamCaptured = onStreamCaptured,
@@ -208,40 +248,39 @@ fun NativeMediaPlayerView(
             )
         }
 
-        if ((isResolvingStream || isBuffering || !recoveryStatusMessage.isNullOrBlank()) && errorMessage == null && !useWebFallback) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
+        if ((isResolvingStream || isBuffering || !recoveryStatusMessage.isNullOrBlank()) && errorMessage == null) {
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .background(Color(0xBB000000), RoundedCornerShape(14.dp))
-                    .padding(horizontal = 18.dp, vertical = 12.dp)
+                    .background(Color(0xAA000000), CircleShape)
+                    .padding(6.dp)
                     .testTag("player_loading_indicator")
             ) {
-                CircularProgressIndicator(
-                    color = YouTubeGold,
-                    strokeWidth = 3.dp,
-                    modifier = Modifier.size(34.dp)
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = recoveryStatusMessage
-                        ?: if (isResolvingStream) "جارٍ تحضير رابط البث المباشر..." else "جارٍ تشغيل الفيديو...",
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center
+                MisterModernLoadingIndicator(
+                    size = 86.dp,
+                    accentColor = YouTubeGold,
+                    textColor = Color.White,
+                    surfaceColor = Color(0xCC0D1016),
+                    testTag = "player_mister_spinner"
                 )
             }
         }
 
-        if (errorMessage != null && !useWebFallback) {
+        if (errorMessage != null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color(0xFF0E0E12))
             ) {
                 if (!thumbnailUrl.isNullOrBlank()) {
+                    val sizedBackdrop = com.example.data.cache.AppCacheManager.rememberSizedImageModel(
+                        rawUrl = thumbnailUrl,
+                        widthDp = 360,
+                        heightDp = 202,
+                        compactCard = true
+                    )
                     AsyncImage(
-                        model = thumbnailUrl,
+                        model = sizedBackdrop ?: thumbnailUrl,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
@@ -306,37 +345,7 @@ fun NativeMediaPlayerView(
                             ) {
                                 Icon(Icons.Default.HighQuality, contentDescription = null, tint = YouTubeGold, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("جودة أقل (360p)", color = YouTubeGold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-
-                        if (onClearCache != null) {
-                            OutlinedButton(
-                                onClick = onClearCache,
-                                shape = RoundedCornerShape(18.dp),
-                                border = BorderStroke(1.dp, Color(0xFF555555)),
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("player_error_clear_cache_button")
-                            ) {
-                                Icon(Icons.Default.CleaningServices, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("مسح الكاش", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-
-                        if (onSwitchAlternativePlayer != null && !fallbackEmbedUrl.isNullOrBlank()) {
-                            OutlinedButton(
-                                onClick = onSwitchAlternativePlayer,
-                                shape = RoundedCornerShape(18.dp),
-                                border = BorderStroke(1.dp, Color(0xFF64B5F6)),
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("player_error_alt_player_button")
-                            ) {
-                                Icon(Icons.Default.SwapHoriz, contentDescription = null, tint = Color(0xFF64B5F6), modifier = Modifier.size(15.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("المشغل البديل", color = Color(0xFF64B5F6), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Text(lowerQualityLabel ?: "جودة أقل (360p)", color = YouTubeGold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -371,20 +380,31 @@ fun HiddenWebStreamSniffer(
             targetUrl.contains("youtu.be/", ignoreCase = true)
     }
 
+    val allowRenderer = remember(targetUrl) { isWebViewRendererSafeToLaunch() }
+    if (!allowRenderer) {
+        LaunchedEffect(targetUrl) {
+            if (delivered.compareAndSet(false, true)) {
+                latestFailed()
+            }
+        }
+        return
+    }
+
     val snifferWebView = remember(context, targetUrl) {
         runCatching {
             WebView(context).apply {
-                // Hidden 1dp sniffer never renders to screen; software layer prevents emulator GL/GPU renderer crashes
+                // Hidden 1dp sniffer never renders to screen; software layer avoids missing-rendernode GPU crashes
                 setLayerType(View.LAYER_TYPE_SOFTWARE, null)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, true)
                 }
                 settings.apply {
                     javaScriptEnabled = true
+                    javaScriptCanOpenWindowsAutomatically = false
                     domStorageEnabled = true
                     loadsImagesAutomatically = false
                     blockNetworkImage = true
-                    mediaPlaybackRequiresUserGesture = true
+                    mediaPlaybackRequiresUserGesture = false
                     cacheMode = WebSettings.LOAD_NO_CACHE
                     allowFileAccess = false
                     allowContentAccess = false
@@ -396,10 +416,13 @@ fun HiddenWebStreamSniffer(
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         safeBrowsingEnabled = false
                     }
+                    val nativeUa = userAgentString.orEmpty()
                     userAgentString = if (isYouTubeWatch) {
-                        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
+                        if (nativeUa.contains("; wv)")) nativeUa.replace("; wv)", ")") else nativeUa.ifBlank {
+                            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                        }
                     } else {
-                        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+                        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
                     }
                 }
                 webChromeClient = WebChromeClient()
@@ -420,32 +443,253 @@ fun HiddenWebStreamSniffer(
 
     LaunchedEffect(snifferWebView, targetUrl) {
         if (isDestroyed.get()) return@LaunchedEffect
-        val defaultHeaders = mapOf(
-            "User-Agent" to (snifferWebView.settings.userAgentString ?: ""),
-            "Referer" to targetUrl
+        val targetVideoId = MediaStreamResolver.extractYouTubeId(targetUrl)
+
+        fun buildHeadersWithCookies(baseHeaders: Map<String, String>, urlForCookie: String): Map<String, String> {
+            val merged = LinkedHashMap<String, String>(baseHeaders.size + 3)
+            merged.putAll(baseHeaders)
+            if (merged.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+                val ua = snifferWebView.settings.userAgentString.orEmpty()
+                if (ua.isNotBlank()) merged["User-Agent"] = ua
+            }
+            if (merged.keys.none { it.equals("Referer", ignoreCase = true) }) {
+                merged["Referer"] = targetUrl
+            }
+            if (merged.keys.none { it.equals("Cookie", ignoreCase = true) }) {
+                val cookie = runCatching {
+                    CookieManager.getInstance().getCookie(urlForCookie)
+                        ?: CookieManager.getInstance().getCookie(targetUrl)
+                }.getOrNull()?.takeIf { it.isNotBlank() }
+                if (cookie != null) {
+                    merged["Cookie"] = cookie
+                }
+            }
+            return merged
+        }
+
+        val defaultHeaders = buildHeadersWithCookies(
+            mapOf(
+                "User-Agent" to (snifferWebView.settings.userAgentString ?: ""),
+                "Referer" to targetUrl
+            ),
+            targetUrl
         )
 
-        fun isFullPlayableCapture(candidateUrl: String): Boolean {
+        val capturedAdaptiveVideo = AtomicReference<Pair<String, Map<String, String>>?>(null)
+        val capturedAdaptiveAudio = AtomicReference<Pair<String, Map<String, String>>?>(null)
+
+        fun normalizePlaybackStreamUrl(candidateUrl: String): String {
+            return HeadlessWebStreamExtractor.stripRangeQueryParams(candidateUrl)
+        }
+
+        fun isAudioOnlyStreamUrl(url: String): Boolean {
+            val lower = url.lowercase()
+            return lower.contains("mime=audio") ||
+                lower.endsWith(".m4a") ||
+                lower.endsWith(".mp3") ||
+                lower.endsWith(".aac") ||
+                lower.endsWith(".ogg")
+        }
+
+        fun isMuxedOrHlsCapture(candidateUrl: String): Boolean {
             if (!MediaStreamResolver.isDirectMediaUri(candidateUrl)) return false
+            if (HeadlessWebStreamExtractor.isYouTubeSabrUmpUrl(candidateUrl)) return false
             val lower = candidateUrl.lowercase()
-            // Ignore tiny byte-range DASH chunks that lack full audio+video timeline
-            if (lower.contains("googlevideo.com/videoplayback") &&
-                (lower.contains("&range=") || lower.contains("?range="))
-            ) {
-                return false
+            if (MediaStreamResolver.isHlsStreamUrl(candidateUrl)) return true
+            if (isAudioOnlyStreamUrl(lower)) return false
+            if (lower.contains("googlevideo.com/videoplayback")) {
+                val isProgressiveMp4 = (lower.contains("mime=video%2fmp4") || lower.contains("mime=video/mp4")) &&
+                    (lower.contains("itag=18") || lower.contains("itag=22") || !lower.contains("aitags="))
+                return isProgressiveMp4
             }
             return true
         }
 
-        fun tryDeliverCaptured(candidate: String?, headers: Map<String, String>) {
-            val clean = candidate?.trim()?.replace("&amp;", "&").orEmpty()
-            if (clean.isBlank() || !isFullPlayableCapture(clean)) return
+        fun deliverDirectToExoPlayer(videoUrl: String, headers: Map<String, String>, pairedAudioUrl: String? = null) {
             if (delivered.compareAndSet(false, true)) {
+                val enrichedHeaders = buildHeadersWithCookies(headers, videoUrl)
+                PlaybackHeaderRegistry.registerHeaders(videoUrl, enrichedHeaders)
+                if (!pairedAudioUrl.isNullOrBlank()) {
+                    PlaybackHeaderRegistry.registerHeaders(pairedAudioUrl, enrichedHeaders)
+                    PairedAudioRegistry.register(videoUrl, pairedAudioUrl)
+                }
                 mainHandler.post {
                     if (!isDestroyed.get()) {
                         runCatching { snifferWebView.stopLoading() }
                     }
-                    latestCaptured(clean, headers)
+                    latestCaptured(videoUrl, enrichedHeaders)
+                }
+            }
+        }
+
+        fun tryDeliverCaptured(candidate: String?, headers: Map<String, String>) {
+            val raw = candidate?.trim()?.replace("&amp;", "&").orEmpty()
+            if (raw.isBlank() || !MediaStreamResolver.isDirectMediaUri(raw)) return
+            // Never hand YouTube UMP/SABR protobuf URLs to ExoPlayer (returns HTTP 403 / UnrecognizedInputFormatException)
+            if (HeadlessWebStreamExtractor.isYouTubeSabrUmpUrl(raw)) return
+            val clean = normalizePlaybackStreamUrl(raw)
+            val enrichedHeaders = buildHeadersWithCookies(headers, clean)
+            if (isMuxedOrHlsCapture(clean)) {
+                deliverDirectToExoPlayer(clean, enrichedHeaders, pairedAudioUrl = null)
+                return
+            }
+            val lower = clean.lowercase()
+            if (lower.contains("googlevideo.com/videoplayback")) {
+                if (isAudioOnlyStreamUrl(lower)) {
+                    capturedAdaptiveAudio.compareAndSet(null, clean to enrichedHeaders)
+                } else if (lower.contains("mime=video")) {
+                    val preferMp4 = lower.contains("mime=video%2fmp4") || lower.contains("mime=video/mp4")
+                    if (preferMp4) {
+                        capturedAdaptiveVideo.set(clean to enrichedHeaders)
+                    } else {
+                        capturedAdaptiveVideo.compareAndSet(null, clean to enrichedHeaders)
+                    }
+                }
+                val vPair = capturedAdaptiveVideo.get()
+                val aPair = capturedAdaptiveAudio.get()
+                if (vPair != null && aPair != null) {
+                    deliverDirectToExoPlayer(vPair.first, vPair.second, pairedAudioUrl = aPair.first)
+                }
+            }
+        }
+
+        val hookJs = """
+            (function() {
+                try {
+                    if (window.__rahmaHookInstalled) return;
+                    window.__rahmaHookInstalled = true;
+                    window.__rahmaSniffedStreamingData = null;
+                    function capturePlayerJson(text) {
+                        try {
+                            if (!text || text.indexOf('streamingData') === -1) return;
+                            var parsed = JSON.parse(text);
+                            if (parsed && parsed.streamingData) {
+                                window.__rahmaSniffedStreamingData = parsed.streamingData;
+                            }
+                        } catch(e) {}
+                    }
+                    if (window.fetch) {
+                        var origFetch = window.fetch;
+                        window.fetch = function() {
+                            var url = (arguments[0] && arguments[0].url) ? arguments[0].url : String(arguments[0] || '');
+                            var promise = origFetch.apply(this, arguments);
+                            if (url.indexOf('/youtubei/v1/player') !== -1) {
+                                promise.then(function(resp) {
+                                    try { resp.clone().text().then(capturePlayerJson); } catch(e) {}
+                                }).catch(function(){});
+                            }
+                            return promise;
+                        };
+                    }
+                    if (window.XMLHttpRequest) {
+                        var origOpen = XMLHttpRequest.prototype.open;
+                        var origSend = XMLHttpRequest.prototype.send;
+                        XMLHttpRequest.prototype.open = function(method, url) {
+                            this.__rahmaUrl = String(url || '');
+                            return origOpen.apply(this, arguments);
+                        };
+                        XMLHttpRequest.prototype.send = function() {
+                            if (this.__rahmaUrl && this.__rahmaUrl.indexOf('/youtubei/v1/player') !== -1) {
+                                this.addEventListener('load', function() {
+                                    try { capturePlayerJson(this.responseText); } catch(e) {}
+                                });
+                            }
+                            return origSend.apply(this, arguments);
+                        };
+                    }
+                } catch(e) {}
+            })();
+        """.trimIndent()
+
+        val probeJs = """
+            (function() {
+                try {
+                    var direct = [];
+                    var adaptVideo = [];
+                    var adaptAudio = [];
+                    var sd = window.__rahmaSniffedStreamingData
+                        || (window.ytInitialPlayerResponse && window.ytInitialPlayerResponse.streamingData)
+                        || null;
+                    var sdJson = '';
+                    if (sd) {
+                        try { sdJson = JSON.stringify(sd); } catch(e) {}
+                        if (sd.hlsManifestUrl) direct.push(sd.hlsManifestUrl);
+                        if (sd.formats) {
+                            for (var f = 0; f < sd.formats.length; f++) {
+                                if (sd.formats[f] && sd.formats[f].url) direct.push(sd.formats[f].url);
+                            }
+                        }
+                        if (sd.adaptiveFormats) {
+                            for (var a = 0; a < sd.adaptiveFormats.length; a++) {
+                                var af = sd.adaptiveFormats[a];
+                                if (!af || !af.url) continue;
+                                var mt = (af.mimeType || '').toLowerCase();
+                                if (mt.indexOf('video/') === 0) adaptVideo.push(af.url);
+                                else if (mt.indexOf('audio/') === 0) adaptAudio.push(af.url);
+                            }
+                        }
+                    }
+                    var vids = document.querySelectorAll('video, source');
+                    for (var i = 0; i < vids.length; i++) {
+                        var v = vids[i];
+                        if (v.play) { try { v.muted = true; v.playsInline = true; v.play().catch(function(){}); } catch(e){} }
+                        var s = v.currentSrc || v.src || v.getAttribute('src');
+                        if (s && s.indexOf('http') === 0) direct.push(s);
+                    }
+                    var playBtn = document.querySelector('.ytp-large-play-button, .ytp-play-button, button[aria-label="Play"], button[aria-label="تشغيل"]');
+                    if (playBtn) { try { playBtn.click(); } catch(e){} }
+                    if (window.performance && window.performance.getEntriesByType) {
+                        var res = window.performance.getEntriesByType('resource');
+                        for (var j = 0; j < res.length; j++) {
+                            var name = res[j].name || '';
+                            if (name.indexOf('.mp4') !== -1 || name.indexOf('.m3u8') !== -1 || name.indexOf('videoplayback') !== -1) {
+                                direct.push(name);
+                            }
+                        }
+                    }
+                    return JSON.stringify({ direct: direct, adaptVideo: adaptVideo, adaptAudio: adaptAudio, sdJson: sdJson });
+                } catch(e) { return '{}'; }
+            })();
+        """.trimIndent()
+
+        fun runDomStreamProbe(webView: WebView?) {
+            if (delivered.get() || isDestroyed.get() || webView == null) return
+            webView.evaluateJavascript(hookJs, null)
+            webView.evaluateJavascript(probeJs) { rawJson ->
+                if (delivered.get() || isDestroyed.get() || rawJson.isNullOrBlank()) return@evaluateJavascript
+                runCatching {
+                    val unwrapped = rawJson.trim().let {
+                        if (it.startsWith("\"") && it.endsWith("\"")) {
+                            org.json.JSONTokener(it).nextValue().toString()
+                        } else it
+                    }
+                    val obj = JSONObject(unwrapped)
+                    val sdJson = obj.optString("sdJson").takeIf { it.isNotBlank() }
+                    if (sdJson != null && targetVideoId.isNotBlank()) {
+                        MediaStreamResolver.cacheSniffedStreamingData(
+                            videoId = targetVideoId,
+                            streamingDataJson = sdJson,
+                            requestHeaders = buildHeadersWithCookies(defaultHeaders, targetUrl)
+                        )
+                    }
+                    val directArr = obj.optJSONArray("direct")
+                    if (directArr != null) {
+                        for (i in 0 until directArr.length()) {
+                            if (delivered.get()) return@runCatching
+                            tryDeliverCaptured(directArr.optString(i), defaultHeaders)
+                        }
+                    }
+                    val vArr = obj.optJSONArray("adaptVideo")
+                    val aArr = obj.optJSONArray("adaptAudio")
+                    if (!delivered.get() && vArr != null && aArr != null && vArr.length() > 0 && aArr.length() > 0) {
+                        for (i in 0 until aArr.length()) {
+                            tryDeliverCaptured(aArr.optString(i), defaultHeaders)
+                        }
+                        for (i in 0 until vArr.length()) {
+                            if (delivered.get()) break
+                            tryDeliverCaptured(vArr.optString(i), defaultHeaders)
+                        }
+                    }
                 }
             }
         }
@@ -459,6 +703,13 @@ fun HiddenWebStreamSniffer(
                 return scheme != "http" && scheme != "https"
             }
 
+            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                if (!delivered.get() && !isDestroyed.get()) {
+                    view?.evaluateJavascript(hookJs, null)
+                }
+            }
+
             override fun shouldInterceptRequest(
                 view: WebView?,
                 request: WebResourceRequest?
@@ -467,13 +718,12 @@ fun HiddenWebStreamSniffer(
                     return emptySnifferResponse()
                 }
                 val reqUrl = request?.url?.toString().orEmpty()
-                if (reqUrl.isNotBlank() && isFullPlayableCapture(reqUrl)) {
-                    val reqHeaders = HashMap(request?.requestHeaders ?: defaultHeaders)
-                    if (!reqHeaders.containsKey("Referer")) {
-                        reqHeaders["Referer"] = targetUrl
-                    }
+                if (reqUrl.isNotBlank() && MediaStreamResolver.isDirectMediaUri(reqUrl)) {
+                    val reqHeaders = buildHeadersWithCookies(request?.requestHeaders ?: defaultHeaders, reqUrl)
                     tryDeliverCaptured(reqUrl, reqHeaders)
-                    return emptySnifferResponse()
+                    if (delivered.get()) {
+                        return emptySnifferResponse()
+                    }
                 }
                 if (shouldBlockSnifferSubresource(reqUrl)) {
                     return emptySnifferResponse()
@@ -483,48 +733,7 @@ fun HiddenWebStreamSniffer(
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                if (delivered.get() || isDestroyed.get()) return
-                val probeJs = """
-                    (function() {
-                        try {
-                            var found = [];
-                            var vids = document.querySelectorAll('video, source');
-                            for (var i = 0; i < vids.length; i++) {
-                                var v = vids[i];
-                                var s = v.currentSrc || v.src || v.getAttribute('src');
-                                if (s && s.indexOf('http') === 0) found.push(s);
-                            }
-                            if (window.performance && window.performance.getEntriesByType) {
-                                var res = window.performance.getEntriesByType('resource');
-                                for (var j = 0; j < res.length; j++) {
-                                    var name = res[j].name || '';
-                                    if (name.indexOf('.mp4') !== -1 || name.indexOf('.m3u8') !== -1 || name.indexOf('videoplayback') !== -1) {
-                                        found.push(name);
-                                    }
-                                }
-                            }
-                            return JSON.stringify(found);
-                        } catch(e) { return '[]'; }
-                    })();
-                """.trimIndent()
-                view?.evaluateJavascript(probeJs) { rawJson ->
-                    if (delivered.get() || isDestroyed.get() || rawJson.isNullOrBlank()) return@evaluateJavascript
-                    runCatching {
-                        val unwrapped = rawJson.trim().let {
-                            if (it.startsWith("\"") && it.endsWith("\"")) {
-                                org.json.JSONTokener(it).nextValue().toString()
-                            } else it
-                        }
-                        val arr = JSONArray(unwrapped)
-                        for (i in 0 until arr.length()) {
-                            val candidate = arr.optString(i)
-                            if (isFullPlayableCapture(candidate)) {
-                                tryDeliverCaptured(candidate, defaultHeaders)
-                                break
-                            }
-                        }
-                    }
-                }
+                runDomStreamProbe(view)
             }
 
             override fun onReceivedError(
@@ -549,6 +758,7 @@ fun HiddenWebStreamSniffer(
                     true
                 }
                 Log.w(PLAYER_TAG, "Hidden sniffer renderer gone (didCrash=$didCrash)")
+                markWebViewRendererCrashed()
                 safelyDestroyWebView(view, isDestroyed, fromRenderProcessGone = true)
                 if (delivered.compareAndSet(false, true)) {
                     mainHandler.post { latestFailed() }
@@ -557,10 +767,39 @@ fun HiddenWebStreamSniffer(
             }
         }
 
+        if (isYouTubeWatch) {
+            runCatching {
+                val cm = CookieManager.getInstance()
+                cm.setAcceptCookie(true)
+                cm.setCookie("https://m.youtube.com", "CONSENT=YES+cb.20210328-17-p0.en+FX+999; path=/")
+                cm.setCookie("https://m.youtube.com", "SOCS=CAI; path=/")
+                cm.setCookie("https://www.youtube.com", "CONSENT=YES+cb.20210328-17-p0.en+FX+999; path=/")
+                cm.setCookie("https://www.youtube.com", "SOCS=CAI; path=/")
+            }
+        }
         snifferWebView.onResume()
         snifferWebView.loadUrl(targetUrl)
 
-        delay(SNIFFER_TIMEOUT_MS)
+        val pollIntervalMs = 750L
+        var elapsedMs = 0L
+        while (elapsedMs < SNIFFER_TIMEOUT_MS && !delivered.get() && !isDestroyed.get()) {
+            delay(pollIntervalMs)
+            elapsedMs += pollIntervalMs
+            if (!delivered.get() && !isDestroyed.get()) {
+                runDomStreamProbe(snifferWebView)
+            }
+        }
+        // If only a video stream was captured before timeout, still deliver it to ExoPlayer rather than failing
+        if (!delivered.get() && !isDestroyed.get()) {
+            val fallbackVideo = capturedAdaptiveVideo.get()
+            if (fallbackVideo != null) {
+                deliverDirectToExoPlayer(
+                    videoUrl = fallbackVideo.first,
+                    headers = fallbackVideo.second,
+                    pairedAudioUrl = capturedAdaptiveAudio.get()?.first
+                )
+            }
+        }
         if (delivered.compareAndSet(false, true)) {
             if (!isDestroyed.get()) {
                 runCatching { snifferWebView.stopLoading() }
@@ -590,11 +829,11 @@ fun SilentEmbeddedWebPlayer(
 ) {
     val context = LocalContext.current
     var isPageLoading by remember(embedUrl) { mutableStateOf(true) }
-    var hasRenderCrash by remember(embedUrl) { mutableStateOf(false) }
+    var hasRenderCrash by remember(embedUrl) { mutableStateOf(!isWebViewRendererSafeToLaunch()) }
     var renderAttempt by remember(embedUrl) { mutableIntStateOf(0) }
-    var forceSoftwareLayer by remember(embedUrl) { mutableStateOf(false) }
+    var forceSoftwareLayer by remember(embedUrl) { mutableStateOf(isRunningOnEmulator()) }
 
-    if (hasRenderCrash) {
+    if (hasRenderCrash || !isWebViewRendererSafeToLaunch()) {
         Box(
             modifier = modifier
                 .fillMaxSize()
@@ -602,8 +841,14 @@ fun SilentEmbeddedWebPlayer(
             contentAlignment = Alignment.Center
         ) {
             if (!thumbnailUrl.isNullOrBlank()) {
+                val sizedBackdrop = com.example.data.cache.AppCacheManager.rememberSizedImageModel(
+                    rawUrl = thumbnailUrl,
+                    widthDp = 360,
+                    heightDp = 202,
+                    compactCard = true
+                )
                 AsyncImage(
-                    model = thumbnailUrl,
+                    model = sizedBackdrop ?: thumbnailUrl,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
@@ -659,7 +904,7 @@ fun SilentEmbeddedWebPlayer(
                     setLayerType(View.LAYER_TYPE_SOFTWARE, null)
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
+                    setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, true)
                 }
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -667,6 +912,7 @@ fun SilentEmbeddedWebPlayer(
                 )
                 settings.apply {
                     javaScriptEnabled = true
+                    javaScriptCanOpenWindowsAutomatically = false
                     domStorageEnabled = true
                     mediaPlaybackRequiresUserGesture = false
                     loadWithOverviewMode = true
@@ -705,10 +951,18 @@ fun SilentEmbeddedWebPlayer(
                 view: WebView?,
                 request: WebResourceRequest?
             ): Boolean {
-                val target = request?.url?.toString()?.lowercase() ?: return true
+                val uri = request?.url ?: return true
+                val scheme = uri.scheme?.lowercase().orEmpty()
+                if (scheme != "http" && scheme != "https") return true
+                val target = uri.toString().lowercase()
                 val baseHost = runCatching { android.net.Uri.parse(embedUrl).host?.lowercase().orEmpty() }.getOrDefault("")
                 val isAllowedEmbed = target.contains("/embed") ||
                     target.contains("youtube-nocookie.com/embed") ||
+                    target.contains("m.youtube.com/watch") ||
+                    target.contains("www.youtube.com/watch") ||
+                    target.contains("youtube.com/shorts/") ||
+                    target.contains("consent.youtube.com") ||
+                    target.contains("consent.google.com") ||
                     target.contains("instagram.com/reel") ||
                     target.contains("instagram.com/p/") ||
                     target.contains("cdninstagram.com") ||
@@ -724,15 +978,53 @@ fun SilentEmbeddedWebPlayer(
                 super.onPageFinished(view, url)
                 isPageLoading = false
                 if (isDestroyed.get()) return
+                val isMobileWatch = (url ?: embedUrl).contains("m.youtube.com/watch", ignoreCase = true) ||
+                    (url ?: embedUrl).contains("youtube.com/shorts/", ignoreCase = true)
+                val cssToInject = if (isMobileWatch) {
+                    "ytm-mobile-topbar-renderer, ytm-pivot-bar-renderer, ytm-watch-metadata, ytm-single-column-watch-next-results-renderer, ytm-item-section-renderer, ytm-promoted-sparkles-web-renderer, .mobile-topbar-header, .watch-below-the-player, .ytm-autonav-bar, .open-app-button { display: none !important; } " +
+                        "html, body { background: #000 !important; margin: 0 !important; padding: 0 !important; overflow: hidden !important; width: 100vw !important; height: 100vh !important; } " +
+                        "#player-container-id, .player-container, #movie_player, .html5-video-player, video.html5-main-video { position: fixed !important; inset: 0 !important; top: 0 !important; left: 0 !important; width: 100vw !important; height: 100vh !important; max-height: 100vh !important; z-index: 9999 !important; background: #000 !important; object-fit: contain !important; }"
+                } else {
+                    ".ytp-chrome-top, .ytp-youtube-button, .ytp-watermark, .ytp-pause-overlay { display: none !important; opacity: 0 !important; pointer-events: none !important; } body, html { background: #000 !important; margin: 0 !important; overflow: hidden !important; }"
+                }
+                val escapedCss = cssToInject.replace("'", "\\'")
                 view?.evaluateJavascript(
                     """
                     (function() {
                         try {
-                            var style = document.createElement('style');
-                            style.innerHTML = '.ytp-chrome-top, .ytp-youtube-button, .ytp-watermark, .ytp-pause-overlay { display: none !important; opacity: 0 !important; pointer-events: none !important; } body, html { background: #000 !important; margin: 0 !important; overflow: hidden !important; }';
-                            document.head.appendChild(style);
-                            var v = document.querySelector('video');
-                            if (v) { v.playsInline = true; v.play().catch(function(){}); }
+                            var existing = document.getElementById('mrtubi-inline-style');
+                            if (!existing) {
+                                var style = document.createElement('style');
+                                style.id = 'mrtubi-inline-style';
+                                style.innerHTML = '$escapedCss';
+                                document.head.appendChild(style);
+                            }
+                            var attempts = 0;
+                            function tryPlay() {
+                                attempts++;
+                                var v = document.querySelector('video');
+                                if (v) {
+                                    v.playsInline = true;
+                                    v.muted = false;
+                                    var p = v.play();
+                                    if (p && p.catch) {
+                                        p.catch(function() {
+                                            try {
+                                                v.muted = true;
+                                                v.play().catch(function(){});
+                                            } catch(e){}
+                                        });
+                                    }
+                                }
+                                if (!v || v.paused) {
+                                    var playBtn = document.querySelector('.ytp-large-play-button, button[aria-label="Play"], .icon-button.player-control-play-pause-icon');
+                                    if (playBtn) { try { playBtn.click(); } catch(e){} }
+                                }
+                                if (attempts < 10 && (!v || v.paused)) {
+                                    setTimeout(tryPlay, 400);
+                                }
+                            }
+                            tryPlay();
                         } catch(e) {}
                     })();
                     """.trimIndent(),
@@ -762,17 +1054,21 @@ fun SilentEmbeddedWebPlayer(
                     true
                 }
                 Log.w(PLAYER_TAG, "WebView render process gone (didCrash=$didCrash, attempt=$renderAttempt)")
+                markWebViewRendererCrashed()
                 safelyDestroyWebView(view, isDestroyed, fromRenderProcessGone = true)
-                if (renderAttempt == 0) {
-                    // Retry once with a fresh WebView instance forced to software compositing
-                    forceSoftwareLayer = true
-                    renderAttempt = 1
-                    isPageLoading = true
-                } else {
-                    isPageLoading = false
-                    hasRenderCrash = true
-                }
+                isPageLoading = false
+                hasRenderCrash = true
                 return true
+            }
+        }
+        if (embedUrl.contains("youtube.com", ignoreCase = true)) {
+            runCatching {
+                val cm = CookieManager.getInstance()
+                cm.setAcceptCookie(true)
+                cm.setCookie("https://m.youtube.com", "CONSENT=YES+cb.20210328-17-p0.en+FX+999; path=/")
+                cm.setCookie("https://m.youtube.com", "SOCS=CAI; path=/")
+                cm.setCookie("https://www.youtube.com", "CONSENT=YES+cb.20210328-17-p0.en+FX+999; path=/")
+                cm.setCookie("https://www.youtube.com", "SOCS=CAI; path=/")
             }
         }
         webView.onResume()

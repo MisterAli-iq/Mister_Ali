@@ -78,7 +78,7 @@ import com.example.ui.theme.YouTubeTextSecondary
 fun SmartLinkDialog(
     title: String = "تشغيل واستيراد رابط ذكي",
     description: String = "الصق رابطاً من يوتيوب، انستغرام، تيك توك، فيسبوك، أو أي موقع مخصص ليتم فحص دعمه وتصحيح أخطاء الصيغة فوراً قبل التشغيل:",
-    confirmButtonText: String = "جلب وتشغيل",
+    confirmButtonText: String = "تحميل وتشغيل",
     linkCheckState: LinkDiagnosticResult,
     isBusy: Boolean = false,
     onInspectLink: (String) -> Unit,
@@ -273,11 +273,7 @@ fun SmartLinkDialog(
                 }
 
                 // Instant Minor Syntax Fix Card with Dedicated 'Fix' Button
-                AnimatedVisibility(
-                    visible = showFixCard,
-                    enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically()
-                ) {
+                if (showFixCard) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -395,11 +391,7 @@ fun SmartLinkDialog(
                     linkCheckState.status != LinkCheckStatus.IDLE &&
                     !(showFixCard && linkCheckState.status == LinkCheckStatus.FIXED_AND_VALID)
 
-                AnimatedVisibility(
-                    visible = shouldShowStatusBanner,
-                    enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically()
-                ) {
+                if (shouldShowStatusBanner) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Spacer(modifier = Modifier.height(10.dp))
                         when (linkCheckState.status) {

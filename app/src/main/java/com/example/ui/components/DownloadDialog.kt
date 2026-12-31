@@ -1,26 +1,37 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
@@ -40,7 +51,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.AppSettings
+import com.example.model.AudioDownloadQuality
 import com.example.model.DownloadType
+import com.example.model.PreferredQuality
 import com.example.model.Song
 import com.example.ui.theme.YouTubeBorder
 import com.example.ui.theme.YouTubeGold
@@ -50,12 +63,15 @@ import com.example.ui.theme.YouTubeSurfaceVariant
 import com.example.ui.theme.YouTubeTextPrimary
 import com.example.ui.theme.YouTubeTextSecondary
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DownloadDialog(
     song: Song,
     settings: AppSettings = AppSettings(),
     onDismiss: () -> Unit,
-    onConfirmDownload: (Song, DownloadType) -> Unit
+    onRememberDefaultType: ((String) -> Unit)? = null,
+    onSavePreferences: ((String, PreferredQuality, AudioDownloadQuality) -> Unit)? = null,
+    onConfirmDownload: (Song, DownloadType, PreferredQuality, AudioDownloadQuality) -> Unit
 ) {
     val initialType = if (settings.defaultDownloadType == "AUDIO_ONLY") {
         DownloadType.AUDIO_ONLY
@@ -63,14 +79,17 @@ fun DownloadDialog(
         DownloadType.FULL_VIDEO
     }
     var selectedType by remember(song.id) { mutableStateOf(initialType) }
+    var selectedVideoQuality by remember(song.id) { mutableStateOf(settings.downloadQuality) }
+    var selectedAudioQuality by remember(song.id) { mutableStateOf(settings.audioDownloadQuality) }
+    var rememberAlways by remember(song.id, settings.defaultDownloadType) {
+        mutableStateOf(settings.defaultDownloadType != "ASK")
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = YouTubeSurface,
         title = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     imageVector = Icons.Default.Download,
                     contentDescription = null,
@@ -79,7 +98,7 @@ fun DownloadDialog(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "تنزيل حقيقي بدون إنترنت",
+                    text = "خيارات التنزيل",
                     color = YouTubeTextPrimary,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.Bold
@@ -88,16 +107,18 @@ fun DownloadDialog(
         },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
             ) {
                 Text(
-                    text = "اختر صيغة التحميل المفضلة لـ «${song.arabicTitle}»:",
+                    text = "اختر الصيغة والجودة لـ «${song.arabicTitle}»:",
                     color = YouTubeTextSecondary,
                     fontSize = 13.sp,
                     lineHeight = 18.sp
                 )
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
                 // Option 1: Full Video
                 val isVideo = selectedType == DownloadType.FULL_VIDEO
@@ -112,33 +133,32 @@ fun DownloadDialog(
                             shape = RoundedCornerShape(10.dp)
                         )
                         .clickable { selectedType = DownloadType.FULL_VIDEO }
-                        .padding(12.dp)
+                        .padding(10.dp)
+                        .testTag("download_dialog_type_video")
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         RadioButton(
                             selected = isVideo,
                             onClick = { selectedType = DownloadType.FULL_VIDEO },
                             colors = RadioButtonDefaults.colors(selectedColor = YouTubeRed)
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Icon(
                             imageVector = Icons.Default.Videocam,
                             contentDescription = null,
                             tint = if (isVideo) YouTubeRed else YouTubeTextSecondary,
                             modifier = Modifier.size(22.dp)
                         )
-                        Spacer(modifier = Modifier.width(10.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
                         Column {
                             Text(
-                                text = "فيديو كامل مباشر (MP4)",
+                                text = "فيديو (MP4)",
                                 color = YouTubeTextPrimary,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "جودة التنزيل: ${settings.downloadQuality.titleArabic}",
+                                text = "الدقة المختارة: ${selectedVideoQuality.titleArabic}",
                                 color = YouTubeTextSecondary,
                                 fontSize = 11.sp
                             )
@@ -146,7 +166,7 @@ fun DownloadDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
                 // Option 2: Audio Only
                 val isAudio = selectedType == DownloadType.AUDIO_ONLY
@@ -161,33 +181,32 @@ fun DownloadDialog(
                             shape = RoundedCornerShape(10.dp)
                         )
                         .clickable { selectedType = DownloadType.AUDIO_ONLY }
-                        .padding(12.dp)
+                        .padding(10.dp)
+                        .testTag("download_dialog_type_audio")
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         RadioButton(
                             selected = isAudio,
                             onClick = { selectedType = DownloadType.AUDIO_ONLY },
                             colors = RadioButtonDefaults.colors(selectedColor = YouTubeRed)
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Icon(
                             imageVector = Icons.Default.MusicNote,
                             contentDescription = null,
                             tint = if (isAudio) YouTubeGold else YouTubeTextSecondary,
                             modifier = Modifier.size(22.dp)
                         )
-                        Spacer(modifier = Modifier.width(10.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
                         Column {
                             Text(
-                                text = "مسار صوتي نقي (M4A / MP3)",
+                                text = "صوت فقط (M4A / MP3)",
                                 color = YouTubeTextPrimary,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "استخراج مباشر للمسار الصوتي فقط بحجم خفيف",
+                                text = "الجودة المختارة: ${selectedAudioQuality.titleArabic}",
                                 color = YouTubeTextSecondary,
                                 fontSize = 11.sp
                             )
@@ -197,46 +216,194 @@ fun DownloadDialog(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
+                // Video Quality Selector
+                Text(
+                    text = "جودة الفيديو:",
+                    color = YouTubeTextPrimary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    PreferredQuality.entries.forEach { quality ->
+                        val selected = selectedVideoQuality == quality
+                        val chipLabel = when (quality) {
+                            PreferredQuality.AUTO -> "تلقائي"
+                            PreferredQuality.HIGH -> "1080p"
+                            PreferredQuality.MEDIUM -> "720p"
+                            PreferredQuality.STANDARD_480 -> "480p"
+                            PreferredQuality.LOW_360 -> "360p"
+                            PreferredQuality.DATA_SAVER -> "توفير 360p"
+                        }
+                        FilterChip(
+                            selected = selected,
+                            onClick = { selectedVideoQuality = quality },
+                            label = {
+                                Text(
+                                    text = chipLabel,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            },
+                            leadingIcon = if (selected) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            } else null,
+                            border = BorderStroke(
+                                0.8.dp,
+                                if (selected) YouTubeRed else YouTubeBorder
+                            ),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = YouTubeRed.copy(alpha = 0.22f),
+                                selectedLabelColor = YouTubeRed,
+                                selectedLeadingIconColor = YouTubeRed,
+                                containerColor = YouTubeSurfaceVariant,
+                                labelColor = YouTubeTextPrimary
+                            ),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 40.dp)
+                                .testTag("download_dialog_video_quality_${quality.name.lowercase()}")
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Audio Quality Selector
+                Text(
+                    text = "جودة الصوت:",
+                    color = YouTubeTextPrimary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    AudioDownloadQuality.entries.forEach { audioQ ->
+                        val selected = selectedAudioQuality == audioQ
+                        FilterChip(
+                            selected = selected,
+                            onClick = { selectedAudioQuality = audioQ },
+                            label = {
+                                Text(
+                                    text = audioQ.shortLabel,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            },
+                            leadingIcon = if (selected) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            } else null,
+                            border = BorderStroke(
+                                0.8.dp,
+                                if (selected) YouTubeGold else YouTubeBorder
+                            ),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = YouTubeGold.copy(alpha = 0.20f),
+                                selectedLabelColor = YouTubeGold,
+                                selectedLeadingIconColor = YouTubeGold,
+                                containerColor = YouTubeSurfaceVariant,
+                                labelColor = YouTubeTextPrimary
+                            ),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 40.dp)
+                                .testTag("download_dialog_audio_quality_${audioQ.name.lowercase()}")
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Remember Always Checkbox
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xFF181818))
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .clickable { rememberAlways = !rememberAlways }
+                        .padding(vertical = 4.dp)
+                        .testTag("download_dialog_remember_checkbox"),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Folder,
-                        contentDescription = null,
-                        tint = YouTubeGold,
-                        modifier = Modifier.size(16.dp)
+                    Checkbox(
+                        checked = rememberAlways,
+                        onCheckedChange = { rememberAlways = it },
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = YouTubeRed,
+                            uncheckedColor = YouTubeTextSecondary,
+                            checkmarkColor = Color.White
+                        )
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "مكان الحفظ: ${settings.downloadStorageLocation.titleArabic}",
-                        color = YouTubeGold,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "تذكر الاختيار دائماً",
+                            color = YouTubeTextPrimary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "يمكن تغييره في الإعدادات أو بالضغط المطول على زر التنزيل في المشغل",
+                            color = YouTubeTextSecondary,
+                            fontSize = 10.5.sp,
+                            lineHeight = 14.sp
+                        )
+                    }
                 }
             }
         },
         confirmButton = {
             Button(
-                onClick = { onConfirmDownload(song, selectedType) },
+                onClick = {
+                    val storedType = if (rememberAlways) {
+                        if (selectedType == DownloadType.AUDIO_ONLY) "AUDIO_ONLY" else "FULL_VIDEO"
+                    } else {
+                        "ASK"
+                    }
+                    if (onSavePreferences != null) {
+                        onSavePreferences(storedType, selectedVideoQuality, selectedAudioQuality)
+                    } else if (rememberAlways && onRememberDefaultType != null) {
+                        onRememberDefaultType(storedType)
+                    } else if (!rememberAlways && onRememberDefaultType != null) {
+                        onRememberDefaultType("ASK")
+                    }
+                    onConfirmDownload(song, selectedType, selectedVideoQuality, selectedAudioQuality)
+                },
                 colors = ButtonDefaults.buttonColors(containerColor = YouTubeRed),
-                modifier = Modifier.testTag("confirm_download_button")
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("confirm_download_button")
             ) {
-                Text("بدء التحميل الحقيقي", color = Color.White, fontWeight = FontWeight.Bold)
+                Text("بدء التنزيل", color = Color.White, fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
             OutlinedButton(
                 onClick = onDismiss,
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = YouTubeTextSecondary)
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = YouTubeTextSecondary),
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
             ) {
                 Text("إلغاء")
             }
-        }
+        },
+        modifier = Modifier.testTag("download_options_dialog")
     )
 }

@@ -241,29 +241,22 @@ class MultiSiteVideoFeedTest {
             <div class="dg_u" vrhm="{&quot;murl&quot;:&quot;https://www.tiktok.com/@fan/video/555666&quot;,&quot;t&quot;:&quot;تيك توك رحمة رياض&quot;}"></div>
         """.trimIndent()
 
-        // Default settings: excludes YouTube, keeps Vimeo + TikTok
-        val allEnabledResults = OfficialChannelFeedService.parseBingVideoSearchHtml(
+        // Default YouTube-only settings: excludes non-YouTube results, keeps YouTube when excludeYoutube=false
+        val youtubeOnlyResults = OfficialChannelFeedService.parseBingVideoSearchHtml(
+            bingHtml,
+            settings = AppSettings(),
+            excludeYoutube = false
+        )
+        assertEquals(1, youtubeOnlyResults.size)
+        assertTrue(youtubeOnlyResults.first().sourceUrl.contains("youtube.com"))
+
+        // When excludeYoutube = true under YouTube-only settings -> all results filtered out
+        val filteredResults = OfficialChannelFeedService.parseBingVideoSearchHtml(
             bingHtml,
             settings = AppSettings(),
             excludeYoutube = true
         )
-        assertEquals(2, allEnabledResults.size)
-        assertTrue(allEnabledResults.any { it.sourceUrl.contains("vimeo.com") })
-        assertTrue(allEnabledResults.any { it.sourceUrl.contains("tiktok.com") })
-
-        // Disable TikTok in Settings -> only Vimeo remains
-        val noTikTokSettings = AppSettings(
-            linkSources = defaultLinkSourceConfigs().toMutableMap().apply {
-                put(LinkSourceType.TIKTOK, LinkSourceConfig(enabled = false))
-            }
-        )
-        val filteredResults = OfficialChannelFeedService.parseBingVideoSearchHtml(
-            bingHtml,
-            settings = noTikTokSettings,
-            excludeYoutube = true
-        )
-        assertEquals(1, filteredResults.size)
-        assertTrue(filteredResults.first().sourceUrl.contains("vimeo.com"))
+        assertTrue(filteredResults.isEmpty())
     }
 
     @Test
@@ -361,6 +354,6 @@ class MultiSiteVideoFeedTest {
         assertEquals("https://i1.sndcdn.com/avatars-456-t500x500.jpg", RahmaCatalog.resolvedAvatarUrl(enrichedSoundCloud))
         val realSubtitle = RahmaCatalog.formatVideoSubtitle(enrichedSoundCloud)
         assertTrue(realSubtitle.contains("2.5 مليون استماع"))
-        assertTrue(realSubtitle.contains("2021-07-04"))
+        assertTrue(realSubtitle.contains(RahmaCatalog.formatRelativePublishTime("2021-07-04")))
     }
 }

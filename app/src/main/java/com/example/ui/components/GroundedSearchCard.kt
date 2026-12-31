@@ -71,12 +71,7 @@ fun GroundedSearchCard(
 ) {
     val uriHandler = LocalUriHandler.current
 
-    AnimatedVisibility(
-        visible = state !is GroundedSearchUiState.Idle,
-        enter = fadeIn() + expandVertically(),
-        exit = fadeOut() + shrinkVertically(),
-        modifier = modifier
-    ) {
+    if (state !is GroundedSearchUiState.Idle) {
         Card(
             colors = CardDefaults.cardColors(containerColor = YouTubeSurface),
             shape = RoundedCornerShape(14.dp),
@@ -84,7 +79,7 @@ fun GroundedSearchCard(
                 width = 0.8.dp,
                 color = if (state is GroundedSearchUiState.Error) YouTubeRed.copy(alpha = 0.7f) else YouTubeGold.copy(alpha = 0.45f)
             ),
-            modifier = Modifier
+            modifier = modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 6.dp)
                 .testTag("grounded_search_card")

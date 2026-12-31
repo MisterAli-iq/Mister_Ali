@@ -2,9 +2,17 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// YouTube Dark Theme Colors
+// Brand & Sky Blue Accent Colors
 val YouTubeRed = Color(0xFFFF0033)
 val YouTubeRedDark = Color(0xFFCC0028)
+val SkyBlue = Color(0xFF2196F3)
+val SkyBlueLight = Color(0xFF00A8FF)
+val LightBackground = Color(0xFFF6F8FB)
+val LightSurface = Color(0xFFFFFFFF)
+val LightSurfaceVariant = Color(0xFFEBF1F8)
+val LightBorder = Color(0xFFD8E2EE)
+
+// YouTube Dark Theme Colors
 val YouTubeBlack = Color(0xFF0F0F0F)
 val YouTubeSurface = Color(0xFF1E1E1E)
 val YouTubeSurfaceVariant = Color(0xFF282828)

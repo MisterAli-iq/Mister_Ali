@@ -36,7 +36,7 @@
     },
     "UserFavorite": {
       "title": "UserFavorite",
-      "description": "Favorited Rahma Riad song cloud-synced for authenticated user",
+      "description": "Favorited song cloud-synced for authenticated user",
       "type": "object",
       "properties": {
         "userId": {
@@ -45,19 +45,207 @@
         },
         "songId": {
           "type": "string",
-          "description": "ID of the favorited song (e.g. alkawkab)"
+          "description": "ID of the favorited song"
         },
         "songTitle": {
           "type": "string",
-          "description": "Arabic title of the song"
+          "description": "Display title of the song"
         },
         "addedAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Timestamp when song was added to favorites"
+          "description": "Timestamp when song was added to favorites via FieldValue.serverTimestamp()"
         }
       },
       "required": ["userId", "songId", "songTitle", "addedAt"]
+    },
+    "UserSubscription": {
+      "title": "UserSubscription",
+      "description": "Unique cloud-synced YouTube channel subscription isolated per user (one entry per channel)",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner user UID"
+        },
+        "channelKey": {
+          "type": "string",
+          "description": "Canonical deduplicated channel document key"
+        },
+        "channelId": {
+          "type": "string",
+          "description": "Canonical YouTube channel ID (e.g. UC...)"
+        },
+        "channelTitle": {
+          "type": "string",
+          "description": "Channel display title"
+        },
+        "channelHandle": {
+          "type": "string",
+          "description": "Channel handle (e.g. @RahmaRiad)"
+        },
+        "avatarUrl": {
+          "type": "string",
+          "description": "Optional channel avatar URL"
+        },
+        "subscriberCountText": {
+          "type": "string",
+          "description": "Optional formatted subscriber count"
+        },
+        "subscribedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp when subscribed via FieldValue.serverTimestamp()"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp when channel metadata was last updated via FieldValue.serverTimestamp()"
+        }
+      },
+      "required": ["userId", "channelKey", "channelTitle", "subscribedAt"]
+    },
+    "UserCloudDownload": {
+      "title": "UserCloudDownload",
+      "description": "Cloud-synced downloaded video/audio metadata tied to the user's account for cross-device restore and re-download",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner user UID"
+        },
+        "downloadKey": {
+          "type": "string",
+          "description": "Canonical deduplicated download document key"
+        },
+        "songId": {
+          "type": "string",
+          "description": "Song or media ID"
+        },
+        "title": {
+          "type": "string",
+          "description": "Clean video or audio title"
+        },
+        "downloadType": {
+          "type": "string",
+          "enum": ["FULL_VIDEO", "AUDIO_ONLY"],
+          "description": "Download format type"
+        },
+        "youtubeVideoId": {
+          "type": "string",
+          "description": "YouTube video ID if available"
+        },
+        "sourceUrl": {
+          "type": "string",
+          "description": "Canonical source watch URL"
+        },
+        "thumbnailUrl": {
+          "type": "string",
+          "description": "Remote thumbnail URL"
+        },
+        "channelName": {
+          "type": "string",
+          "description": "Publishing channel name"
+        },
+        "durationFormatted": {
+          "type": "string",
+          "description": "Formatted media duration"
+        },
+        "fileSizeFormatted": {
+          "type": "string",
+          "description": "Formatted file size snapshot"
+        },
+        "downloadQuality": {
+          "type": "string",
+          "description": "Preferred quality used for download"
+        },
+        "shortClip": {
+          "type": "boolean",
+          "description": "Whether the downloaded clip is a Short/Reel"
+        },
+        "downloadedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Initial download timestamp via FieldValue.serverTimestamp()"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last metadata update timestamp via FieldValue.serverTimestamp()"
+        }
+      },
+      "required": ["userId", "downloadKey", "songId", "title", "downloadType", "downloadedAt"]
+    },
+    "UserWatchHistory": {
+      "title": "UserWatchHistory",
+      "description": "Cloud-synced playback and watch history entry isolated per authenticated user",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner user UID"
+        },
+        "historyKey": {
+          "type": "string",
+          "description": "Canonical deduplicated history document key"
+        },
+        "songId": {
+          "type": "string",
+          "description": "Song or media ID"
+        },
+        "title": {
+          "type": "string",
+          "description": "Video or audio title"
+        },
+        "youtubeVideoId": {
+          "type": "string",
+          "description": "YouTube video ID if available"
+        },
+        "externalUrl": {
+          "type": "string",
+          "description": "Source watch URL"
+        },
+        "thumbnailUrl": {
+          "type": "string",
+          "description": "Remote thumbnail URL"
+        },
+        "durationFormatted": {
+          "type": "string",
+          "description": "Formatted duration"
+        },
+        "viewsCount": {
+          "type": "string",
+          "description": "Formatted views count snapshot"
+        },
+        "channelName": {
+          "type": "string",
+          "description": "Publishing channel name"
+        },
+        "channelHandle": {
+          "type": "string",
+          "description": "Publishing channel handle"
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["VIDEO", "AUDIO"],
+          "description": "Media type"
+        },
+        "shortClip": {
+          "type": "boolean",
+          "description": "Whether item is a Short/Reel"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "First played timestamp via FieldValue.serverTimestamp()"
+        },
+        "playedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Most recent playback timestamp via FieldValue.serverTimestamp()"
+        }
+      },
+      "required": ["userId", "historyKey", "songId", "title", "createdAt", "playedAt"]
     }
   },
   "firestore": {
@@ -72,6 +260,24 @@
         "$ref": "#/entities/UserFavorite"
       },
       "description": "User favorite songs subcollection isolated to owner"
+    },
+    "/users/{userId}/subscriptions/{channelKey}": {
+      "schema": {
+        "$ref": "#/entities/UserSubscription"
+      },
+      "description": "User unique channel subscriptions subcollection isolated to owner"
+    },
+    "/users/{userId}/downloads/{downloadKey}": {
+      "schema": {
+        "$ref": "#/entities/UserCloudDownload"
+      },
+      "description": "User cloud-synced download records isolated to owner"
+    },
+    "/users/{userId}/watch_history/{historyKey}": {
+      "schema": {
+        "$ref": "#/entities/UserWatchHistory"
+      },
+      "description": "User cloud-synced watch history subcollection isolated to owner"
     }
   }
 }

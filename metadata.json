@@ -1,6 +1,6 @@
 {
-  "name": "RahmaRiad",
-  "description": "مشغل وسائط ذكي ومتقدم لأعمال الفنانة رحمة رياض مع بحث مدعوم بالذكاء الاصطناعي وتنزيل أوفلاين وحقوق ✪Mister Ali",
+  "name": "✪Mr. Tubi",
+  "description": "مشغل فيديو وصوت محلي وروابط متعددة المنصات بتصميم عصري - ✪Mr. Tubi",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

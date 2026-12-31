@@ -1,13 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -65,31 +57,8 @@ fun SplashScreen(
     onContinue: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val scaleAnim = remember { Animatable(0.85f) }
-    val alphaAnim = remember { Animatable(0f) }
-
-    val infiniteTransition = rememberInfiniteTransition(label = "pulse_glow")
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 1.05f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1800, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse"
-    )
-
     LaunchedEffect(Unit) {
-        alphaAnim.animateTo(
-            targetValue = 1f,
-            animationSpec = tween(700, easing = LinearEasing)
-        )
-        scaleAnim.animateTo(
-            targetValue = 1f,
-            animationSpec = tween(800, easing = FastOutSlowInEasing)
-        )
-        // Auto continue after 2.8 seconds
-        delay(2600)
+        delay(1200)
         onContinue()
     }
 
@@ -112,12 +81,10 @@ fun SplashScreen(
                     )
                 )
         ) {
-            // Ambient glowing radial circles in background
             Box(
                 modifier = Modifier
                     .size(340.dp)
                     .align(Alignment.TopCenter)
-                    .scale(pulseScale)
                     .background(
                         Brush.radialGradient(
                             colors = listOf(
@@ -164,24 +131,20 @@ fun SplashScreen(
 
                 // Center Identity Area
                 Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .scale(scaleAnim.value)
-                        .alpha(alphaAnim.value)
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    // Portrait of Rahma Riad in Royal Blue Dress
+                    // App Logo
                     Box(
                         modifier = Modifier
                             .size(200.dp)
-                            .scale(pulseScale)
                             .clip(CircleShape)
                             .border(3.5.dp, Brush.linearGradient(listOf(YouTubeGold, Color(0xFF64B5F6))), CircleShape)
                             .background(Color(0xFF0B192C)),
                         contentAlignment = Alignment.Center
                     ) {
                         Image(
-                            painter = painterResource(id = R.drawable.img_rahma_blue_icon),
-                            contentDescription = "رحمة رياض",
+                            painter = painterResource(id = R.drawable.mrtubi_app_icon_1795338076767),
+                            contentDescription = "✪Mr. Tubi",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .fillMaxSize()
@@ -192,7 +155,7 @@ fun SplashScreen(
                     Spacer(modifier = Modifier.height(20.dp))
 
                     Text(
-                        text = "رحمة رياض",
+                        text = "✪Mr. Tubi",
                         color = Color.White,
                         fontSize = 32.sp,
                         fontWeight = FontWeight.Black,
@@ -202,7 +165,7 @@ fun SplashScreen(
                     Spacer(modifier = Modifier.height(6.dp))
 
                     Text(
-                        text = "Rahma Riad Official Music & Video App",
+                        text = "Mr. Tubi Video & Music Hub",
                         color = YouTubeGold,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
@@ -211,7 +174,7 @@ fun SplashScreen(
                     Spacer(modifier = Modifier.height(10.dp))
 
                     Text(
-                        text = "جميع الأغاني والكليبات والحفلات والمقاطع القصيرة\nبجودة عالية وبدون إعلانات مزعجة",
+                        text = "مشغل فيديو وصوت متكامل للمحتوى المتنوع والملفات المحلية\nبجودة عالية وبدون إعلانات مزعجة",
                         color = Color(0xFFB0BEC5),
                         fontSize = 13.sp,
                         lineHeight = 19.sp,

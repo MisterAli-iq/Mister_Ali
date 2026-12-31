@@ -13,16 +13,32 @@ class SearchGroundingUnitTest {
     @Test
     fun buildSearchPromptFormatsBlankArtistAndGeneralQueriesProperly() {
         val blankPrompt = SearchGroundingService.buildSearchPrompt("   ")
-        assertTrue(blankPrompt.contains("@RahmaRiad"))
         assertTrue(blankPrompt.contains("Google"))
+        assertTrue(!blankPrompt.contains("@RahmaRiad"))
 
         val artistPrompt = SearchGroundingService.buildSearchPrompt("حفلات رحمة رياض الجديدة")
         assertTrue(artistPrompt.contains("حفلات رحمة رياض الجديدة"))
         assertTrue(artistPrompt.contains("Google"))
 
-        val generalPrompt = SearchGroundingService.buildSearchPrompt("الكوكب")
-        assertTrue(generalPrompt.contains("@RahmaRiad"))
-        assertTrue(generalPrompt.contains("الكوكب"))
+        val rahmaBlankPriority = SearchGroundingService.buildSearchPrompt(
+            rawQuery = "   ",
+            prioritizeRahmaRiad = true
+        )
+        assertTrue(rahmaBlankPriority.contains("@RahmaRiad"))
+
+        val rahmaPriorityPrompt = SearchGroundingService.buildSearchPrompt(
+            rawQuery = "الكوكب",
+            prioritizeRahmaRiad = true
+        )
+        assertTrue(rahmaPriorityPrompt.contains("رحمة رياض"))
+        assertTrue(rahmaPriorityPrompt.contains("الكوكب"))
+
+        val strictModePrompt = SearchGroundingService.buildSearchPrompt(
+            rawQuery = "الكوكب",
+            openGlobalSearch = false
+        )
+        assertTrue(strictModePrompt.contains("@RahmaRiad"))
+        assertTrue(strictModePrompt.contains("الكوكب"))
     }
 
     @Test

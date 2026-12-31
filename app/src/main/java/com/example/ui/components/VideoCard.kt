@@ -1,9 +1,11 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,9 +22,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.MovieCreation
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.HeartBroken
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
@@ -30,6 +36,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
@@ -38,6 +45,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,16 +65,133 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.addons.AppAddonId
 import com.example.data.RahmaCatalog
+import com.example.data.cache.AppCacheManager
+import com.example.data.local.LocalMediaScanner
 import com.example.data.local.RealMediaThumbnail
 import com.example.model.Song
 import com.example.ui.theme.LocalCustomTheme
+import com.example.ui.theme.SkyBlue
+import com.example.ui.theme.SkyBlueLight
 import com.example.ui.theme.YouTubeBlack
 import com.example.ui.theme.YouTubeGold
 import com.example.ui.theme.YouTubeRed
-import com.example.ui.theme.YouTubeSurfaceVariant
-import com.example.ui.theme.YouTubeTextPrimary
-import com.example.ui.theme.YouTubeTextSecondary
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/**
+ * Resolves a valid video duration label, automatically extracting and caching the true duration
+ * on [Dispatchers.IO] for local/downloaded files whose stored duration was missing or `0:00`/`00:00`.
+ */
+@Composable
+fun rememberResolvedVideoDuration(
+    uriString: String?,
+    localFilePath: String? = null,
+    initialDurationMs: Long = 0L,
+    initialFormatted: String = ""
+): String? {
+    val context = LocalContext.current
+    val initialValid = remember(initialDurationMs, initialFormatted, uriString, localFilePath) {
+        when {
+            initialDurationMs > 0L -> LocalMediaScanner.formatDuration(initialDurationMs)
+            LocalMediaScanner.isValidDurationLabel(initialFormatted) -> initialFormatted.trim()
+            else -> {
+                val cached = LocalMediaScanner.getCachedDurationMs(uriString).takeIf { it > 0L }
+                    ?: LocalMediaScanner.getCachedDurationMs(localFilePath).takeIf { it > 0L }
+                cached?.let { LocalMediaScanner.formatDuration(it) }
+            }
+        }
+    }
+    var resolved by remember(uriString, localFilePath, initialValid) { mutableStateOf(initialValid) }
+
+    LaunchedEffect(uriString, localFilePath, initialValid) {
+        if (initialValid != null) {
+            resolved = initialValid
+            return@LaunchedEffect
+        }
+        val canProbeLocal = AppCacheManager.isLocalMediaUri(uriString) ||
+            AppCacheManager.isLocalMediaUri(localFilePath)
+        if (!canProbeLocal) return@LaunchedEffect
+
+        // Wait for fast list scrolling to settle before invoking native MediaMetadataRetriever I/O
+        kotlinx.coroutines.delay(260L)
+        val extractedMs = LocalMediaScanner.resolveAndCacheLocalDurationMsSuspended(
+            context = context,
+            uriString = uriString,
+            fallbackFilePath = localFilePath
+        )
+        if (extractedMs > 0L) {
+            resolved = LocalMediaScanner.formatDuration(extractedMs)
+        }
+    }
+    return resolved
+}
+
+/**
+ * Overlay badge rendered inside video thumbnails showing publish age ("قبل ...") directly beside
+ * the video duration badge.
+ */
+@Composable
+fun VideoDurationAndAgeBadge(
+    durationLabel: String?,
+    publishAgeLabel: String?,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    durationTestTag: String? = null
+) {
+    val cleanDuration = durationLabel?.trim()?.takeIf { LocalMediaScanner.isValidDurationLabel(it) }
+    val cleanAge = publishAgeLabel?.trim()?.takeIf { it.isNotBlank() }
+    if (cleanDuration == null && cleanAge == null) return
+
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (cleanAge != null) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color(0xCC000000))
+                    .padding(
+                        horizontal = if (compact) 4.dp else 6.dp,
+                        vertical = if (compact) 1.dp else 2.dp
+                    )
+                    .testTag("video_publish_age_badge")
+            ) {
+                Text(
+                    text = cleanAge,
+                    color = Color(0xFFF2F2F2),
+                    fontSize = if (compact) 8.5.sp else 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (cleanDuration != null) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color(0xDD000000))
+                    .padding(
+                        horizontal = if (compact) 4.dp else 6.dp,
+                        vertical = if (compact) 1.dp else 2.dp
+                    )
+                    .let { base -> if (durationTestTag != null) base.testTag(durationTestTag) else base }
+            ) {
+                Text(
+                    text = cleanDuration,
+                    color = Color.White,
+                    fontSize = if (compact) 9.5.sp else 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
 
 @Composable
 fun VideoCard(
@@ -75,11 +200,18 @@ fun VideoCard(
     isDownloaded: Boolean,
     onSongClick: (Song) -> Unit,
     onFavoriteToggle: (Song) -> Unit,
+    isDisliked: Boolean = false,
+    onDislike: ((Song) -> Unit)? = null,
     onDownloadClick: (Song) -> Unit,
     onToggleFeatured: (Song) -> Unit = {},
+    basimMode: Boolean = false,
     showLinkBadge: Boolean = false,
     onOpenExternalUrl: (String) -> Unit = {},
+    onOpenChannel: ((String, String, String) -> Unit)? = null,
+    onEditVideo: ((Song) -> Unit)? = null,
+    onConvertToMp3: ((Song) -> Unit)? = null,
     customLinkDomains: List<String> = emptyList(),
+    isHighlightedLastPlayed: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -91,11 +223,23 @@ fun VideoCard(
     val resolvedLink = song.externalUrl?.takeIf { it.isNotBlank() }
         ?: if (song.youtubeVideoId.isNotBlank()) "https://www.youtube.com/watch?v=${song.youtubeVideoId}" else null
 
+    val highlightShape = RoundedCornerShape(14.dp)
+    val highlightModifier = if (isHighlightedLastPlayed) {
+        Modifier
+            .padding(horizontal = 6.dp, vertical = 4.dp)
+            .clip(highlightShape)
+            .border(1.6.dp, customTheme.artistAccent.copy(alpha = 0.82f), highlightShape)
+            .background(customTheme.artistAccent.copy(alpha = 0.05f))
+    } else {
+        Modifier
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .then(highlightModifier)
             .clickable { onSongClick(song) }
-            .padding(bottom = 16.dp)
+            .padding(bottom = if (isHighlightedLastPlayed) 10.dp else 16.dp)
             .testTag("video_card_${song.id}")
     ) {
         // Thumbnail Box (16:9 ratio)
@@ -119,9 +263,13 @@ fun VideoCard(
             ) {
                 RealMediaThumbnail(
                     uriString = resolvedThumb ?: song.externalUrl,
+                    localFilePath = song.localFilePath,
+                    thumbnailLocalPath = song.thumbnailLocalPath.takeIf { it.isNotBlank() },
                     youtubeVideoId = song.youtubeVideoId,
                     mediaType = song.mediaType,
                     contentDescription = song.arabicTitle,
+                    targetWidthDp = 360,
+                    targetHeightDp = 202,
                     modifier = Modifier.fillMaxSize()
                 )
 
@@ -157,9 +305,15 @@ fun VideoCard(
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (song.isNewRelease) {
+                    if (song.isCountdownPremierePending) {
+                        PremiereCardBadge(
+                            premiereStartTimeMs = song.premiereStartTimeMs,
+                            compact = false
+                        )
+                    } else if (song.isNewRelease) {
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
@@ -175,7 +329,7 @@ fun VideoCard(
                         }
                     }
 
-                    if (song.isFeatured) {
+                    if (song.isFeatured && !basimMode) {
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
@@ -209,23 +363,27 @@ fun VideoCard(
                     }
                 }
 
-                // Duration Badge
-                if (song.durationFormatted.isNotBlank()) {
-                    Box(
+                // Publish Age + Duration Badge
+                val cardResolvedDuration = rememberResolvedVideoDuration(
+                    uriString = song.resolvedStreamUrl ?: song.externalUrl,
+                    localFilePath = song.localFilePath,
+                    initialDurationMs = song.durationSeconds.toLong() * 1000L,
+                    initialFormatted = song.durationFormatted
+                )
+                val cardPublishAge = remember(song.publishDate, song.releaseYear) {
+                    RahmaCatalog.formatRelativePublishTime(
+                        rawDate = song.publishDate,
+                        fallbackYear = song.releaseYear
+                    )
+                }
+                if (!song.isCountdownPremierePending) {
+                    VideoDurationAndAgeBadge(
+                        durationLabel = cardResolvedDuration,
+                        publishAgeLabel = cardPublishAge,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(8.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color(0xDD000000))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = song.durationFormatted,
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                    )
                 }
             }
         }
@@ -238,26 +396,52 @@ fun VideoCard(
             verticalAlignment = Alignment.Top
         ) {
             val channelDisplay = RahmaCatalog.displayChannelName(song)
+            val isLocalMedia = RahmaCatalog.isLocalMediaSong(song)
+            val channelTarget = song.channelId.ifBlank { song.channelHandle }.ifBlank { channelDisplay }
+            val canOpenPublisher = onOpenChannel != null &&
+                (channelTarget.isNotBlank() || song.youtubeVideoId.isNotBlank())
             val avatarModifier = Modifier
                 .size(38.dp)
                 .clip(CircleShape)
                 .border(1.dp, YouTubeRed.copy(alpha = 0.5f), CircleShape)
-            if (resolvedAvatar != null) {
-                AsyncImage(
-                    model = resolvedAvatar,
-                    contentDescription = channelDisplay,
-                    contentScale = ContentScale.Crop,
-                    placeholder = painterResource(id = R.drawable.rahma_avatar),
-                    error = painterResource(id = R.drawable.rahma_avatar),
-                    modifier = avatarModifier
-                )
+            if (isLocalMedia) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(enabled = canOpenPublisher) {
+                            onOpenChannel?.invoke(channelTarget, channelDisplay, song.youtubeVideoId)
+                        }
+                        .testTag("video_publisher_avatar_${song.id}")
+                ) {
+                    RealMediaThumbnail(
+                        uriString = resolvedThumb ?: song.externalUrl,
+                        localFilePath = song.localFilePath,
+                        thumbnailLocalPath = song.thumbnailLocalPath.takeIf { it.isNotBlank() },
+                        youtubeVideoId = "",
+                        mediaType = song.mediaType,
+                        contentDescription = channelDisplay,
+                        targetWidthDp = 44,
+                        targetHeightDp = 44,
+                        modifier = avatarModifier.testTag("local_publisher_avatar_${song.id}")
+                    )
+                }
             } else {
-                Image(
-                    painter = painterResource(id = R.drawable.rahma_avatar),
-                    contentDescription = channelDisplay,
-                    contentScale = ContentScale.Crop,
-                    modifier = avatarModifier
-                )
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(enabled = canOpenPublisher) {
+                            onOpenChannel?.invoke(channelTarget, channelDisplay, song.youtubeVideoId)
+                        }
+                        .testTag("video_publisher_avatar_${song.id}")
+                ) {
+                    PublisherAvatar(
+                        avatarUrl = resolvedAvatar,
+                        channelName = channelDisplay,
+                        size = 38.dp,
+                        borderColor = YouTubeRed.copy(alpha = 0.5f),
+                        borderWidth = 1.dp
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.width(12.dp))
@@ -277,22 +461,29 @@ fun VideoCard(
 
                 val isOfficial = RahmaCatalog.isOfficialRahmaChannel(song)
                 val subtitleText = RahmaCatalog.formatVideoSubtitle(song, customLinkDomains)
+                val accentBlue = if (customTheme.isDark) SkyBlueLight else SkyBlue
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(top = 2.dp)
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(enabled = canOpenPublisher) {
+                            onOpenChannel?.invoke(channelTarget, channelDisplay, song.youtubeVideoId)
+                        }
+                        .padding(top = 2.dp, bottom = 2.dp, end = 4.dp)
+                        .testTag("video_publisher_${song.id}")
                 ) {
                     if (isOfficial) {
                         Icon(
                             imageVector = Icons.Default.Verified,
                             contentDescription = "القناة الرسمية",
-                            tint = Color(0xFF64B5F6),
+                            tint = accentBlue,
                             modifier = Modifier.size(13.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                     }
                     Text(
                         text = subtitleText,
-                        color = if (isOfficial) YouTubeGold else customTheme.textSecondary,
+                        color = if (isOfficial) accentBlue else customTheme.textSecondary,
                         fontSize = 11.sp,
                         fontWeight = if (isOfficial) FontWeight.SemiBold else FontWeight.Normal,
                         maxLines = 1,
@@ -300,35 +491,6 @@ fun VideoCard(
                         modifier = Modifier
                             .weight(1f, fill = false)
                             .testTag("video_subtitle_${song.id}")
-                    )
-                }
-
-                // Explicit Media Source Label ("المصدر: ...")
-                val sourceLabel = RahmaCatalog.displayMediaSourceLabel(song, customLinkDomains)
-                Spacer(modifier = Modifier.height(4.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(customTheme.surfaceVariant)
-                        .border(0.6.dp, YouTubeGold.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 7.dp, vertical = 2.dp)
-                        .testTag("video_source_badge_${song.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Link,
-                        contentDescription = "مصدر الوسائط",
-                        tint = YouTubeGold,
-                        modifier = Modifier.size(11.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "المصدر: $sourceLabel",
-                        color = YouTubeGold,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -371,116 +533,238 @@ fun VideoCard(
                 }
             }
 
-            // More Options (3 Dots)
-            Box {
+            // Quick Favorite + Broken Heart Dislike + More Options (3 Dots)
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
-                    onClick = { showMenu = true },
-                    modifier = Modifier.size(48.dp).testTag("video_options_${song.id}")
+                    onClick = { onFavoriteToggle(song) },
+                    modifier = Modifier
+                        .size(40.dp)
+                        .testTag("video_favorite_button_${song.id}")
                 ) {
                     Icon(
-                        imageVector = Icons.Default.MoreVert,
-                        contentDescription = "خيارات إضافية",
-                        tint = customTheme.textSecondary
+                        imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                        contentDescription = "المفضلة",
+                        tint = if (isFavorite) YouTubeRed else customTheme.textSecondary,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
 
-                DropdownMenu(
-                    expanded = showMenu,
-                    onDismissRequest = { showMenu = false },
-                    modifier = Modifier.background(YouTubeSurfaceVariant)
-                ) {
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                if (song.isFeatured) "إزالة من الأغاني المميزة" else "تثبيت في الأغاني المميزة ⭐",
-                                color = YouTubeTextPrimary
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = if (song.isFeatured) Icons.Default.Star else Icons.Default.StarBorder,
-                                contentDescription = null,
-                                tint = YouTubeGold
-                            )
-                        },
-                        onClick = {
-                            showMenu = false
-                            onToggleFeatured(song)
-                        }
-                    )
+                if (onDislike != null) {
+                    IconButton(
+                        onClick = { onDislike(song) },
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(if (isDisliked) YouTubeRed.copy(alpha = 0.14f) else Color.Transparent)
+                            .testTag("video_dislike_button_${song.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.HeartBroken,
+                            contentDescription = if (isDisliked) "إزالة عدم الإعجاب" else "لا يعجبني",
+                            tint = if (isDisliked) YouTubeRed else customTheme.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
 
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                if (isFavorite) "إزالة من المفضلة" else "إضافة للمفضلة",
-                                color = YouTubeTextPrimary
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                                contentDescription = null,
-                                tint = if (isFavorite) YouTubeRed else YouTubeTextSecondary
-                            )
-                        },
-                        onClick = {
-                            showMenu = false
-                            onFavoriteToggle(song)
-                        }
-                    )
+                Box {
+                    IconButton(
+                        onClick = { showMenu = true },
+                        modifier = Modifier
+                            .size(40.dp)
+                            .testTag("video_options_${song.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = "خيارات إضافية",
+                            tint = customTheme.textSecondary
+                        )
+                    }
 
-                    DropdownMenuItem(
-                        text = { Text("تحميل بدون إنترنت", color = YouTubeTextPrimary) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.Download,
-                                contentDescription = null,
-                                tint = YouTubeTextSecondary
+                    DropdownMenu(
+                        expanded = showMenu,
+                        onDismissRequest = { showMenu = false },
+                        modifier = Modifier.background(customTheme.surface)
+                    ) {
+                        if (!basimMode) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (song.isFeatured) "إزالة من المميزة" else "تثبيت في المميزة ⭐",
+                                        color = customTheme.textPrimary
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (song.isFeatured) Icons.Default.Star else Icons.Default.StarBorder,
+                                        contentDescription = null,
+                                        tint = YouTubeGold
+                                    )
+                                },
+                                onClick = {
+                                    showMenu = false
+                                    onToggleFeatured(song)
+                                }
                             )
-                        },
-                        onClick = {
-                            showMenu = false
-                            onDownloadClick(song)
                         }
-                    )
 
-                    if (!resolvedLink.isNullOrBlank()) {
                         DropdownMenuItem(
-                            text = { Text("فتح الرابط في Chrome", color = Color(0xFF64B5F6)) },
+                            text = {
+                                Text(
+                                    if (isFavorite) "إزالة من المفضلة" else "إضافة للمفضلة",
+                                    color = customTheme.textPrimary
+                                )
+                            },
                             leadingIcon = {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                    imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                                     contentDescription = null,
-                                    tint = Color(0xFF64B5F6)
+                                    tint = if (isFavorite) YouTubeRed else customTheme.textSecondary
                                 )
                             },
                             onClick = {
                                 showMenu = false
-                                onOpenExternalUrl(resolvedLink)
+                                onFavoriteToggle(song)
+                            }
+                        )
+
+                        if (onDislike != null) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (isDisliked) "إزالة عدم الإعجاب 💔" else "لا يعجبني (تقليل المشابه) 💔",
+                                        color = customTheme.textPrimary
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.HeartBroken,
+                                        contentDescription = null,
+                                        tint = if (isDisliked) YouTubeRed else customTheme.textSecondary
+                                    )
+                                },
+                                onClick = {
+                                    showMenu = false
+                                    onDislike(song)
+                                }
+                            )
+                        }
+
+                        val isVideoItem = !song.mediaType.equals("AUDIO", ignoreCase = true)
+
+                        if (isVideoItem && onEditVideo != null) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "تعديل وتصميم الفيديو",
+                                        color = AppAddonId.PRO_MONTAGE_STUDIO.accentStartColor,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.MovieCreation,
+                                        contentDescription = null,
+                                        tint = AppAddonId.PRO_MONTAGE_STUDIO.accentStartColor
+                                    )
+                                },
+                                onClick = {
+                                    showMenu = false
+                                    onEditVideo(song)
+                                },
+                                modifier = Modifier.testTag("video_option_edit_${song.id}")
+                            )
+                        }
+
+                        if (onConvertToMp3 != null) {
+                            DropdownMenuItem(
+                                text = { Text("تحويل إلى MP3", color = customTheme.textPrimary) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.AudioFile,
+                                        contentDescription = null,
+                                        tint = AppAddonId.PRO_MONTAGE_STUDIO.accentEndColor
+                                    )
+                                },
+                                onClick = {
+                                    showMenu = false
+                                    onConvertToMp3(song)
+                                },
+                                modifier = Modifier.testTag("video_option_mp3_${song.id}")
+                            )
+                        }
+
+                        DropdownMenuItem(
+                            text = { Text("تحميل بدون إنترنت", color = customTheme.textPrimary) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Download,
+                                    contentDescription = null,
+                                    tint = customTheme.textSecondary
+                                )
+                            },
+                            onClick = {
+                                showMenu = false
+                                onDownloadClick(song)
+                            }
+                        )
+
+                        if (canOpenPublisher) {
+                            DropdownMenuItem(
+                                text = { Text("عرض قناة الناشر", color = customTheme.textPrimary) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.VideoLibrary,
+                                        contentDescription = null,
+                                        tint = customTheme.artistAccent
+                                    )
+                                },
+                                onClick = {
+                                    showMenu = false
+                                    onOpenChannel?.invoke(channelTarget, channelDisplay, song.youtubeVideoId)
+                                }
+                            )
+                        }
+
+                        if (!resolvedLink.isNullOrBlank()) {
+                            DropdownMenuItem(
+                                text = { Text("فتح الرابط في Chrome", color = SkyBlue) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                        contentDescription = null,
+                                        tint = SkyBlue
+                                    )
+                                },
+                                onClick = {
+                                    showMenu = false
+                                    onOpenExternalUrl(resolvedLink)
+                                }
+                            )
+                        }
+
+                        DropdownMenuItem(
+                            text = { Text("مشاركة عبر وسائل التواصل", color = customTheme.textPrimary) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Share,
+                                    contentDescription = null,
+                                    tint = customTheme.textSecondary
+                                )
+                            },
+                            onClick = {
+                                showMenu = false
+                                ShareHelper.shareSong(context, song)
                             }
                         )
                     }
-
-                    DropdownMenuItem(
-                        text = { Text("مشاركة عبر وسائل التواصل", color = YouTubeTextPrimary) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.Share,
-                                contentDescription = null,
-                                tint = YouTubeTextSecondary
-                            )
-                        },
-                        onClick = {
-                            showMenu = false
-                            ShareHelper.shareSong(context, song)
-                        }
-                    )
                 }
             }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun GridVideoCard(
     song: Song,
@@ -488,11 +772,21 @@ fun GridVideoCard(
     isDownloaded: Boolean,
     onSongClick: (Song) -> Unit,
     onFavoriteToggle: (Song) -> Unit,
+    isDisliked: Boolean = false,
+    onDislike: ((Song) -> Unit)? = null,
+    onDownloadClick: (Song) -> Unit = {},
+    onToggleFeatured: (Song) -> Unit = {},
+    basimMode: Boolean = false,
     showLinkBadge: Boolean = false,
     onOpenExternalUrl: (String) -> Unit = {},
+    onOpenChannel: ((String, String, String) -> Unit)? = null,
+    onEditVideo: ((Song) -> Unit)? = null,
+    onConvertToMp3: ((Song) -> Unit)? = null,
     customLinkDomains: List<String> = emptyList(),
+    isHighlightedLastPlayed: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val customTheme = LocalCustomTheme.current
     val resolvedThumb = RahmaCatalog.resolvedThumbnailUrl(song)
     val resolvedAvatar = RahmaCatalog.resolvedAvatarUrl(song)
@@ -500,16 +794,25 @@ fun GridVideoCard(
         ?: if (song.youtubeVideoId.isNotBlank()) "https://www.youtube.com/watch?v=${song.youtubeVideoId}" else null
     val channelDisplay = RahmaCatalog.displayChannelName(song)
     val isOfficial = RahmaCatalog.isOfficialRahmaChannel(song)
+    var showMenu by remember { mutableStateOf(false) }
 
-    Card(
-        modifier = modifier
-            .fillMaxWidth()
-            .clickable { onSongClick(song) }
-            .testTag("grid_video_card_${song.id}"),
-        colors = CardDefaults.cardColors(containerColor = customTheme.surface),
-        shape = RoundedCornerShape(12.dp),
-        border = androidx.compose.foundation.BorderStroke(0.6.dp, customTheme.border)
-    ) {
+    Box(modifier = modifier.fillMaxWidth()) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    onClick = { onSongClick(song) },
+                    onLongClick = { showMenu = true }
+                )
+                .testTag("grid_video_card_${song.id}"),
+            colors = CardDefaults.cardColors(containerColor = customTheme.surface),
+            shape = RoundedCornerShape(12.dp),
+            border = if (isHighlightedLastPlayed) {
+                androidx.compose.foundation.BorderStroke(1.8.dp, customTheme.artistAccent.copy(alpha = 0.85f))
+            } else {
+                androidx.compose.foundation.BorderStroke(0.6.dp, customTheme.border)
+            }
+        ) {
         Column {
             Box(
                 modifier = Modifier
@@ -519,9 +822,13 @@ fun GridVideoCard(
             ) {
                 RealMediaThumbnail(
                     uriString = resolvedThumb ?: song.externalUrl,
+                    localFilePath = song.localFilePath,
+                    thumbnailLocalPath = song.thumbnailLocalPath.takeIf { it.isNotBlank() },
                     youtubeVideoId = song.youtubeVideoId,
                     mediaType = song.mediaType,
                     contentDescription = song.arabicTitle,
+                    targetWidthDp = 220,
+                    targetHeightDp = 124,
                     modifier = Modifier.fillMaxSize()
                 )
 
@@ -552,23 +859,36 @@ fun GridVideoCard(
                     )
                 }
 
-                // Duration badge
-                if (song.durationFormatted.isNotBlank()) {
-                    Box(
+                // Publish Age + Duration badge
+                val gridResolvedDuration = rememberResolvedVideoDuration(
+                    uriString = song.resolvedStreamUrl ?: song.externalUrl,
+                    localFilePath = song.localFilePath,
+                    initialDurationMs = song.durationSeconds.toLong() * 1000L,
+                    initialFormatted = song.durationFormatted
+                )
+                val gridPublishAge = remember(song.publishDate, song.releaseYear) {
+                    RahmaCatalog.formatRelativePublishTime(
+                        rawDate = song.publishDate,
+                        fallbackYear = song.releaseYear
+                    )
+                }
+                if (song.isCountdownPremierePending) {
+                    PremiereCardBadge(
+                        premiereStartTimeMs = song.premiereStartTimeMs,
+                        compact = true,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(6.dp)
+                    )
+                } else {
+                    VideoDurationAndAgeBadge(
+                        durationLabel = gridResolvedDuration,
+                        publishAgeLabel = gridPublishAge,
+                        compact = true,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(6.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color(0xDD000000))
-                            .padding(horizontal = 5.dp, vertical = 1.dp)
-                    ) {
-                        Text(
-                            text = song.durationFormatted,
-                            color = Color.White,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                    )
                 }
 
                 if (isDownloaded) {
@@ -585,6 +905,28 @@ fun GridVideoCard(
                             color = Color.White,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = { showMenu = true },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .testTag("grid_options_${song.id}")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x99000000)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = "خيارات إضافية",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }
@@ -608,29 +950,40 @@ fun GridVideoCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
+                    val gridChannelTarget = song.channelId.ifBlank { song.channelHandle }.ifBlank { channelDisplay }
+                    val gridCanOpenChannel = onOpenChannel != null &&
+                        (gridChannelTarget.isNotBlank() || song.youtubeVideoId.isNotBlank())
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(enabled = gridCanOpenChannel) {
+                                onOpenChannel?.invoke(gridChannelTarget, channelDisplay, song.youtubeVideoId)
+                            }
+                            .padding(vertical = 2.dp)
+                            .testTag("grid_publisher_${song.id}")
                     ) {
-                        if (resolvedAvatar != null) {
-                            AsyncImage(
-                                model = resolvedAvatar,
+                        if (RahmaCatalog.isLocalMediaSong(song)) {
+                            RealMediaThumbnail(
+                                uriString = resolvedThumb ?: song.externalUrl,
+                                localFilePath = song.localFilePath,
+                                thumbnailLocalPath = song.thumbnailLocalPath.takeIf { it.isNotBlank() },
+                                youtubeVideoId = "",
+                                mediaType = song.mediaType,
                                 contentDescription = channelDisplay,
-                                contentScale = ContentScale.Crop,
-                                placeholder = painterResource(id = R.drawable.rahma_avatar),
-                                error = painterResource(id = R.drawable.rahma_avatar),
+                                targetWidthDp = 28,
+                                targetHeightDp = 28,
                                 modifier = Modifier
                                     .size(20.dp)
                                     .clip(CircleShape)
+                                    .testTag("local_grid_publisher_avatar_${song.id}")
                             )
                         } else {
-                            Image(
-                                painter = painterResource(id = R.drawable.rahma_avatar),
-                                contentDescription = channelDisplay,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .clip(CircleShape)
+                            PublisherAvatar(
+                                avatarUrl = resolvedAvatar,
+                                channelName = channelDisplay,
+                                size = 20.dp
                             )
                         }
                         Spacer(modifier = Modifier.width(5.dp))
@@ -643,46 +996,57 @@ fun GridVideoCard(
                             )
                             Spacer(modifier = Modifier.width(2.dp))
                         }
+                        val gridRelativeDate = remember(song.publishDate, song.releaseYear) {
+                            RahmaCatalog.formatRelativePublishTime(
+                                rawDate = song.publishDate,
+                                fallbackYear = song.releaseYear
+                            )
+                        }
+                        val gridPublisherLine = listOfNotNull(
+                            channelDisplay.takeIf { it.isNotBlank() },
+                            gridRelativeDate.takeIf { it.isNotBlank() }
+                        ).joinToString(" • ")
                         Text(
-                            text = channelDisplay,
-                            color = if (isOfficial) YouTubeGold else customTheme.textSecondary,
+                            text = gridPublisherLine,
+                            color = if (isOfficial) (if (customTheme.isDark) SkyBlueLight else SkyBlue) else customTheme.textSecondary,
                             fontSize = 10.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
 
-                    IconButton(
-                        onClick = { onFavoriteToggle(song) },
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                            contentDescription = "المفضلة",
-                            tint = if (isFavorite) YouTubeRed else customTheme.textSecondary,
-                            modifier = Modifier.size(16.dp)
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = { onFavoriteToggle(song) },
+                            modifier = Modifier
+                                .size(32.dp)
+                                .testTag("grid_favorite_button_${song.id}")
+                        ) {
+                            Icon(
+                                imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                contentDescription = "المفضلة",
+                                tint = if (isFavorite) YouTubeRed else customTheme.textSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        if (onDislike != null) {
+                            IconButton(
+                                onClick = { onDislike(song) },
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isDisliked) YouTubeRed.copy(alpha = 0.14f) else Color.Transparent)
+                                    .testTag("grid_dislike_button_${song.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.HeartBroken,
+                                    contentDescription = if (isDisliked) "إزالة عدم الإعجاب" else "لا يعجبني",
+                                    tint = if (isDisliked) YouTubeRed else customTheme.textSecondary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
                     }
-                }
-
-                val gridSourceLabel = RahmaCatalog.displayMediaSourceLabel(song, customLinkDomains)
-                Spacer(modifier = Modifier.height(4.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(customTheme.surfaceVariant)
-                        .border(0.5.dp, YouTubeGold.copy(alpha = 0.35f), RoundedCornerShape(5.dp))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                        .testTag("grid_source_badge_${song.id}")
-                ) {
-                    Text(
-                        text = "المصدر: $gridSourceLabel",
-                        color = YouTubeGold,
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
 
                 if (showLinkBadge && !resolvedLink.isNullOrBlank()) {
@@ -713,6 +1077,195 @@ fun GridVideoCard(
                     }
                 }
             }
+        }
+        }
+
+        DropdownMenu(
+            expanded = showMenu,
+            onDismissRequest = { showMenu = false },
+            modifier = Modifier
+                .background(customTheme.surface)
+                .testTag("grid_video_options_menu_${song.id}")
+        ) {
+            if (!basimMode) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = if (song.isFeatured) "إزالة من المفضلة المميزة" else "إضافة للمفضلة المميزة ⭐",
+                            color = customTheme.textPrimary
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (song.isFeatured) Icons.Default.Star else Icons.Default.StarBorder,
+                            contentDescription = null,
+                            tint = YouTubeGold
+                        )
+                    },
+                    onClick = {
+                        showMenu = false
+                        onToggleFeatured(song)
+                    },
+                    modifier = Modifier.testTag("grid_option_featured_${song.id}")
+                )
+            }
+
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = if (isFavorite) "إزالة من المفضلة" else "إضافة إلى المفضلة",
+                        color = customTheme.textPrimary
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                        contentDescription = null,
+                        tint = if (isFavorite) YouTubeRed else customTheme.textSecondary
+                    )
+                },
+                onClick = {
+                    showMenu = false
+                    onFavoriteToggle(song)
+                },
+                modifier = Modifier.testTag("grid_option_favorite_${song.id}")
+            )
+
+            if (onDislike != null) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = if (isDisliked) "إزالة علامة لا يعجبني" else "لا يعجبني 💔",
+                            color = if (isDisliked) YouTubeRed else customTheme.textPrimary
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.HeartBroken,
+                            contentDescription = null,
+                            tint = if (isDisliked) YouTubeRed else customTheme.textSecondary
+                        )
+                    },
+                    onClick = {
+                        showMenu = false
+                        onDislike(song)
+                    },
+                    modifier = Modifier.testTag("grid_option_dislike_${song.id}")
+                )
+            }
+
+            val isVideoItemGrid = !song.mediaType.equals("AUDIO", ignoreCase = true)
+
+            if (isVideoItemGrid && onEditVideo != null) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = "تعديل وتصميم الفيديو",
+                            color = AppAddonId.PRO_MONTAGE_STUDIO.accentStartColor,
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.MovieCreation,
+                            contentDescription = null,
+                            tint = AppAddonId.PRO_MONTAGE_STUDIO.accentStartColor
+                        )
+                    },
+                    onClick = {
+                        showMenu = false
+                        onEditVideo(song)
+                    },
+                    modifier = Modifier.testTag("grid_option_edit_${song.id}")
+                )
+            }
+
+            if (onConvertToMp3 != null) {
+                DropdownMenuItem(
+                    text = { Text("تحويل إلى MP3", color = customTheme.textPrimary) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.AudioFile,
+                            contentDescription = null,
+                            tint = AppAddonId.PRO_MONTAGE_STUDIO.accentEndColor
+                        )
+                    },
+                    onClick = {
+                        showMenu = false
+                        onConvertToMp3(song)
+                    },
+                    modifier = Modifier.testTag("grid_option_mp3_${song.id}")
+                )
+            }
+
+            DropdownMenuItem(
+                text = { Text("تنزيل المقطع", color = customTheme.textPrimary) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.Download,
+                        contentDescription = null,
+                        tint = customTheme.artistAccent
+                    )
+                },
+                onClick = {
+                    showMenu = false
+                    onDownloadClick(song)
+                },
+                modifier = Modifier.testTag("grid_option_download_${song.id}")
+            )
+
+            val menuChannelTarget = song.channelId.ifBlank { song.channelHandle }.ifBlank { channelDisplay }
+            if (onOpenChannel != null && (menuChannelTarget.isNotBlank() || song.youtubeVideoId.isNotBlank())) {
+                DropdownMenuItem(
+                    text = { Text("الانتقال إلى قناة الناشر", color = customTheme.textPrimary) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.VideoLibrary,
+                            contentDescription = null,
+                            tint = customTheme.artistAccent
+                        )
+                    },
+                    onClick = {
+                        showMenu = false
+                        onOpenChannel(menuChannelTarget, channelDisplay, song.youtubeVideoId)
+                    },
+                    modifier = Modifier.testTag("grid_option_channel_${song.id}")
+                )
+            }
+
+            if (resolvedLink != null) {
+                DropdownMenuItem(
+                    text = { Text("مشاهدة عبر الرابط الأصلي", color = customTheme.textPrimary) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = null,
+                            tint = customTheme.artistAccent
+                        )
+                    },
+                    onClick = {
+                        showMenu = false
+                        onOpenExternalUrl(resolvedLink)
+                    },
+                    modifier = Modifier.testTag("grid_option_external_${song.id}")
+                )
+            }
+
+            DropdownMenuItem(
+                text = { Text("مشاركة عبر وسائل التواصل", color = customTheme.textPrimary) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.Share,
+                        contentDescription = null,
+                        tint = customTheme.textSecondary
+                    )
+                },
+                onClick = {
+                    showMenu = false
+                    ShareHelper.shareSong(context, song)
+                },
+                modifier = Modifier.testTag("grid_option_share_${song.id}")
+            )
         }
     }
 }

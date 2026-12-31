@@ -1,0 +1,110 @@
+name: Auto Build & Publish Android Release APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Read app version from app/build.gradle.kts
+        id: version
+        run: |
+          VERSION_NAME=$(grep -E '^\s*versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+          VERSION_CODE=$(grep -E '^\s*versionCode\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/[^0-9]//g')
+          if [ -z "$VERSION_NAME" ]; then
+            echo "Could not parse versionName from app/build.gradle.kts"
+            exit 1
+          fi
+          TAG_NAME="v${VERSION_NAME}"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Detected version: ${TAG_NAME} (code ${VERSION_CODE})"
+
+      - name: Check if release already exists for this version
+        id: check_release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "${{ steps.version.outputs.tag_name }}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Release ${{ steps.version.outputs.tag_name }} already exists."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "Release ${{ steps.version.outputs.tag_name }} is new and will be built."
+          fi
+
+      - name: Set up JDK 21
+        if: steps.check_release.outputs.exists == 'false' || github.event_name == 'workflow_dispatch'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        if: steps.check_release.outputs.exists == 'false' || github.event_name == 'workflow_dispatch'
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare signing keystore and environment file
+        if: steps.check_release.outputs.exists == 'false' || github.event_name == 'workflow_dispatch'
+        run: |
+          if [ -f debug.keystore.base64 ] && [ ! -f debug.keystore ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          fi
+          if [ ! -f .env ]; then
+            if [ -f .env.example ]; then
+              cp .env.example .env
+            else
+              touch .env
+            fi
+          fi
+          chmod +x ./gradlew
+
+      - name: Build signed Android APK
+        if: steps.check_release.outputs.exists == 'false' || github.event_name == 'workflow_dispatch'
+        run: ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Package release APK asset
+        if: steps.check_release.outputs.exists == 'false' || github.event_name == 'workflow_dispatch'
+        id: apk
+        run: |
+          APK_SOURCE="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK_SOURCE" ]; then
+            echo "Built APK not found at $APK_SOURCE"
+            exit 1
+          fi
+          APK_ASSET="MrTubi-${{ steps.version.outputs.tag_name }}.apk"
+          cp "$APK_SOURCE" "$APK_ASSET"
+          echo "asset_name=${APK_ASSET}" >> "$GITHUB_OUTPUT"
+          ls -lh "$APK_ASSET"
+
+      - name: Publish or update GitHub Release
+        if: steps.check_release.outputs.exists == 'false' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG_NAME="${{ steps.version.outputs.tag_name }}"
+          APK_ASSET="${{ steps.apk.outputs.asset_name }}"
+          TITLE="✪Mr. Tubi ${TAG_NAME}"
+          NOTES_FILE="RELEASE_NOTES.md"
+          if [ ! -f "$NOTES_FILE" ]; then
+            echo "تحديث جديد لتطبيق ✪Mr. Tubi (${TAG_NAME}) يتضمن تحسينات عامة في الأداء والاستقرار." > "$NOTES_FILE"
+          fi
+          if [ "${{ steps.check_release.outputs.exists }}" == "true" ]; then
+            gh release upload "$TAG_NAME" "$APK_ASSET" --clobber
+            gh release edit "$TAG_NAME" --title "$TITLE" --notes-file "$NOTES_FILE" --latest
+          else
+            gh release create "$TAG_NAME" "$APK_ASSET" --title "$TITLE" --notes-file "$NOTES_FILE" --latest
+          fi

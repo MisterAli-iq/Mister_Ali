@@ -10,6 +10,8 @@ import com.example.model.LinkSourceType
 import com.example.model.LocalMediaSortOption
 import com.example.model.LocalMediaType
 import com.example.model.PreferredQuality
+import com.example.model.Song
+import com.example.model.SongCategory
 import com.example.ui.viewmodel.MainViewModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -127,17 +129,25 @@ class LinkValidatorAndSourcesTest {
             typeFilter = LocalMediaType.IMAGE,
             sortOption = LocalMediaSortOption.DATE_DESC
         )
-        assertEquals(1, onlyImages.size)
-        assertEquals("2", onlyImages.first().id)
+        assertTrue(onlyImages.isEmpty())
 
-        val searchMusic = LocalMediaScanner.filterAndSortLocalMedia(
+        // Audio files are excluded because Local Files are strictly video-only
+        val searchAudio = LocalMediaScanner.filterAndSortLocalMedia(
             items = sample,
             query = "asaad",
             typeFilter = LocalMediaType.ALL,
             sortOption = LocalMediaSortOption.DATE_DESC
         )
-        assertEquals(1, searchMusic.size)
-        assertEquals("3", searchMusic.first().id)
+        assertTrue(searchAudio.isEmpty())
+
+        val searchVideo = LocalMediaScanner.filterAndSortLocalMedia(
+            items = sample,
+            query = "rahma",
+            typeFilter = LocalMediaType.ALL,
+            sortOption = LocalMediaSortOption.DATE_DESC
+        )
+        assertEquals(1, searchVideo.size)
+        assertEquals("1", searchVideo.first().id)
 
         val sortedByFolder = LocalMediaScanner.filterAndSortLocalMedia(
             items = sample,
@@ -145,7 +155,36 @@ class LinkValidatorAndSourcesTest {
             typeFilter = LocalMediaType.ALL,
             sortOption = LocalMediaSortOption.FOLDER
         )
-        assertEquals(listOf("Camera", "Download", "Movies"), sortedByFolder.map { it.folderName })
+        assertEquals(listOf("Movies"), sortedByFolder.map { it.folderName })
+
+        // RahmaCatalog.matchesEnabledSources requires showLocalDeviceFiles, showLocalMediaInHomeFeed, and VIDEO mediaType
+        val localVideoSong = Song(
+            id = "local_v1",
+            title = "Local Clip",
+            arabicTitle = "فيديو محلي",
+            category = SongCategory.LOCAL_MEDIA,
+            isUserImported = true,
+            mediaType = "VIDEO"
+        )
+        val localAudioSong = localVideoSong.copy(id = "local_a1", mediaType = "AUDIO")
+        assertTrue(
+            com.example.data.RahmaCatalog.matchesEnabledSources(
+                localVideoSong,
+                AppSettings(showLocalDeviceFiles = true, showLocalMediaInHomeFeed = true)
+            )
+        )
+        assertFalse(
+            com.example.data.RahmaCatalog.matchesEnabledSources(
+                localVideoSong,
+                AppSettings(showLocalDeviceFiles = true, showLocalMediaInHomeFeed = false)
+            )
+        )
+        assertFalse(
+            com.example.data.RahmaCatalog.matchesEnabledSources(
+                localAudioSong,
+                AppSettings(showLocalDeviceFiles = true, showLocalMediaInHomeFeed = true)
+            )
+        )
     }
 
     @Test
@@ -159,7 +198,7 @@ class LinkValidatorAndSourcesTest {
     }
 
     @Test
-    fun `inspectLocally distinguishes supported vs unsupported URLs and reports minor syntax errors`() {
+    fun `inspectLocally enforces YouTube-only source and reports minor syntax errors and unsupported schemes`() {
         val settings = AppSettings()
 
         // Minor syntax errors on supported YouTube link
@@ -170,28 +209,112 @@ class LinkValidatorAndSourcesTest {
         assertTrue(typoYt.syntaxIssues.isNotEmpty())
         assertEquals("https://youtube.com/watch?v=rahma1", typoYt.correctedUrl)
 
-        // Direct MP4 media URL is supported even on generic CDN
+        // Valid youtu.be short link
+        val validShortYt = LinkValidator.inspectLocally("https://youtu.be/dQw4w9WgXcQ", settings)
+        assertEquals(LinkCheckStatus.VALID, validShortYt.status)
+        assertTrue(validShortYt.isSupported)
+        assertFalse(validShortYt.hasMinorSyntaxErrors)
+
+        // External non-YouTube URLs are disabled in YouTube-only mode
         val directMp4 = LinkValidator.inspectLocally("https://cdn.example.com/media/clip.mp4", settings)
-        assertEquals(LinkCheckStatus.VALID, directMp4.status)
-        assertTrue(directMp4.isSupported)
-        assertFalse(directMp4.hasMinorSyntaxErrors)
+        assertEquals(LinkCheckStatus.SOURCE_DISABLED, directMp4.status)
+        assertFalse(directMp4.isSourceEnabled)
+
+        val unknownSite = LinkValidator.inspectLocally("https://wikipedia.org/wiki/Rahma_Riad", settings)
+        assertEquals(LinkCheckStatus.SOURCE_DISABLED, unknownSite.status)
+        assertFalse(unknownSite.isSourceEnabled)
 
         // Unsupported protocol
         val ftpUrl = LinkValidator.inspectLocally("ftp://files.example.com/clip.mp4", settings)
         assertEquals(LinkCheckStatus.UNSUPPORTED, ftpUrl.status)
         assertFalse(ftpUrl.isSupported)
         assertFalse(ftpUrl.canOfferCustomDomain)
+    }
 
-        // Generic non-media domain not in custom domains is flagged UNSUPPORTED with custom domain option
-        val unknownSite = LinkValidator.inspectLocally("https://wikipedia.org/wiki/Rahma_Riad", settings)
-        assertEquals(LinkCheckStatus.UNSUPPORTED, unknownSite.status)
-        assertFalse(unknownSite.isSupported)
-        assertTrue(unknownSite.canOfferCustomDomain)
+    @Test
+    fun `filterAndSortLocalMedia supports duration resolution path direction and real local publisher`() {
+        val vShort = LocalFileEntity(
+            id = "v1",
+            uriString = "content://media/external/video/media/10",
+            displayName = "Clip_A.mp4",
+            sizeFormatted = "10 MB",
+            mimeType = "video/mp4",
+            durationFormatted = "0:45",
+            mediaType = "VIDEO",
+            folderName = "Camera",
+            sizeBytes = 10_000_000L,
+            dateModified = 1000L,
+            publisherName = "Ali Studio",
+            durationMs = 45_000L,
+            widthPx = 1280,
+            heightPx = 720,
+            frameRateFps = 30f,
+            folderPath = "DCIM/Camera/Clip_A.mp4"
+        )
+        val vLong4k = LocalFileEntity(
+            id = "v2",
+            uriString = "content://media/external/video/media/20",
+            displayName = "Clip_B.mp4",
+            sizeFormatted = "80 MB",
+            mimeType = "video/mp4",
+            durationFormatted = "4:20",
+            mediaType = "VIDEO",
+            folderName = "Movies",
+            sizeBytes = 80_000_000L,
+            dateModified = 2000L,
+            publisherName = "",
+            durationMs = 260_000L,
+            widthPx = 3840,
+            heightPx = 2160,
+            frameRateFps = 60f,
+            folderPath = "Movies/Clip_B.mp4"
+        )
 
-        // Adding the domain to customLinkDomains makes it supported
-        val withCustom = settings.copy(customLinkDomains = listOf("wikipedia.org"))
-        val nowSupported = LinkValidator.inspectLocally("https://wikipedia.org/wiki/Rahma_Riad", withCustom)
-        assertEquals(LinkCheckStatus.VALID, nowSupported.status)
-        assertTrue(nowSupported.isSupported)
+        val byDurationDesc = LocalMediaScanner.filterAndSortLocalMedia(
+            items = listOf(vShort, vLong4k),
+            query = "",
+            typeFilter = LocalMediaType.VIDEO,
+            sortOption = LocalMediaSortOption.DURATION,
+            sortAscending = false
+        )
+        assertEquals(listOf("v2", "v1"), byDurationDesc.map { it.id })
+
+        val byDurationAsc = LocalMediaScanner.filterAndSortLocalMedia(
+            items = listOf(vShort, vLong4k),
+            query = "",
+            typeFilter = LocalMediaType.VIDEO,
+            sortOption = LocalMediaSortOption.DURATION,
+            sortAscending = true
+        )
+        assertEquals(listOf("v1", "v2"), byDurationAsc.map { it.id })
+
+        val byResolutionDesc = LocalMediaScanner.filterAndSortLocalMedia(
+            items = listOf(vShort, vLong4k),
+            query = "",
+            typeFilter = LocalMediaType.ALL,
+            sortOption = LocalMediaSortOption.RESOLUTION,
+            sortAscending = false
+        )
+        assertEquals(listOf("v2", "v1"), byResolutionDesc.map { it.id })
+
+        assertEquals("Ali Studio", LocalMediaScanner.resolvePublisherLabel(vShort))
+        assertEquals("Movies", LocalMediaScanner.resolvePublisherLabel(vLong4k))
+        assertEquals("4K", LocalMediaScanner.formatResolutionBadge(3840, 2160))
+        assertEquals("720p", LocalMediaScanner.formatResolutionBadge(1280, 720))
+
+        val localSong = com.example.model.Song(
+            id = "local_v1",
+            title = vShort.displayName,
+            arabicTitle = vShort.displayName,
+            sourcePlatform = LocalMediaScanner.resolvePublisherLabel(vShort),
+            channelHandle = vShort.folderName,
+            mediaType = "VIDEO",
+            externalUrl = vShort.uriString,
+            thumbnailUrl = vShort.uriString
+        )
+        assertTrue(com.example.data.RahmaCatalog.isLocalMediaSong(localSong))
+        assertFalse(com.example.data.RahmaCatalog.isOfficialRahmaChannel(localSong))
+        assertEquals("Ali Studio", com.example.data.RahmaCatalog.displayChannelName(localSong))
+        assertEquals(vShort.uriString, com.example.data.RahmaCatalog.resolvedAvatarUrl(localSong))
     }
 }

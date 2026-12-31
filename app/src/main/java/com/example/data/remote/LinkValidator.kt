@@ -59,7 +59,7 @@ object LinkValidator {
         .build()
 
     private val zeroWidthRegex = Regex("""[\u200B-\u200F\uFEFF\r\n\t]""")
-    private val trackingParams = setOf("utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "fbclid", "igshid", "igsh")
+    private val trackingParams = setOf("utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "fbclid", "igshid", "igsh", "si", "feature")
     private val supportedExtraHosts = setOf(
         "vimeo.com", "player.vimeo.com",
         "dailymotion.com", "dai.ly",

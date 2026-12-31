@@ -19,26 +19,87 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object PlaybackHeaderRegistry {
     private val headersByUri = ConcurrentHashMap<String, Map<String, String>>()
+    private val headersByDomain = ConcurrentHashMap<String, Map<String, String>>()
+
+    private fun extractDomainKey(uriString: String): String? {
+        val host = runCatching { Uri.parse(uriString)?.host?.lowercase() }.getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: runCatching { java.net.URI(uriString).host?.lowercase() }.getOrNull()
+            ?: return null
+        return when {
+            host.endsWith("googlevideo.com") -> "googlevideo.com"
+            host.endsWith("cdninstagram.com") -> "cdninstagram.com"
+            host.endsWith("fbcdn.net") -> "fbcdn.net"
+            host.endsWith("tiktokcdn.com") -> "tiktokcdn.com"
+            else -> host
+        }
+    }
 
     fun registerHeaders(uriString: String, headers: Map<String, String>) {
         val clean = uriString.trim()
         if (clean.isBlank()) return
+        val domainKey = extractDomainKey(clean)
         if (headers.isEmpty()) {
             headersByUri.remove(clean)
+            if (domainKey != null) {
+                headersByDomain.remove(domainKey)
+            }
         } else {
             if (headersByUri.size > 64) {
                 headersByUri.clear()
             }
-            headersByUri[clean] = headers.toMap()
+            val copy = headers.toMap()
+            headersByUri[clean] = copy
+            if (domainKey != null) {
+                if (headersByDomain.size > 32) headersByDomain.clear()
+                headersByDomain[domainKey] = copy
+            }
         }
     }
 
     fun getHeaders(uriString: String): Map<String, String> {
-        return headersByUri[uriString.trim()].orEmpty()
+        val clean = uriString.trim()
+        headersByUri[clean]?.let { return it }
+        val domainKey = extractDomainKey(clean)
+        if (domainKey != null) {
+            headersByDomain[domainKey]?.let { return it }
+        }
+        return emptyMap()
     }
 
     fun clear() {
         headersByUri.clear()
+        headersByDomain.clear()
+    }
+}
+
+/**
+ * Thread-safe registry mapping adaptive video-only stream URIs to their paired adaptive audio URI
+ * so both [RahmaPlaybackService] and [ShortsScreen] can seamlessly wrap them in a [MergingMediaSource].
+ */
+object PairedAudioRegistry {
+    private val audioByVideoUri = ConcurrentHashMap<String, String>()
+
+    fun register(videoUri: String, audioUri: String?) {
+        val cleanVideo = videoUri.trim()
+        if (cleanVideo.isBlank()) return
+        val cleanAudio = audioUri?.trim()
+        if (cleanAudio.isNullOrBlank()) {
+            audioByVideoUri.remove(cleanVideo)
+        } else {
+            if (audioByVideoUri.size > 64) {
+                audioByVideoUri.clear()
+            }
+            audioByVideoUri[cleanVideo] = cleanAudio
+        }
+    }
+
+    fun getAudioUrl(videoUri: String): String? {
+        return audioByVideoUri[videoUri.trim()]
+    }
+
+    fun clear() {
+        audioByVideoUri.clear()
     }
 }
 
@@ -55,7 +116,7 @@ object MediaSessionMetadataFactory {
     fun resolveTrackTitle(song: Song): String {
         return song.arabicTitle.trim()
             .ifBlank { song.title.trim() }
-            .ifBlank { "رحمة رياض" }
+            .ifBlank { "✪Mr. Tubi" }
     }
 
     fun resolveArtistName(song: Song): String {
@@ -64,15 +125,15 @@ object MediaSessionMetadataFactory {
         }
         val channel = RahmaCatalog.displayChannelName(song)
         return when {
-            channel.isBlank() || channel == "قناة موسيقية" ->
-                song.composer.takeIf { it.isNotBlank() } ?: "رحمة رياض"
+            channel.isBlank() || channel == "مصدر غير محدد" ->
+                song.composer.takeIf { it.isNotBlank() } ?: "✪Mr. Tubi"
             else -> channel
         }
     }
 
     fun resolveAlbumTitle(song: Song): String {
         return if (song.category.displayName == "الكل") {
-            RahmaCatalog.OFFICIAL_CHANNEL_AR_NAME
+            "✪Mr. Tubi"
         } else {
             song.category.displayName
         }
@@ -81,7 +142,7 @@ object MediaSessionMetadataFactory {
     fun loadFallbackArtworkBytes(context: Context): ByteArray? {
         cachedFallbackArtwork?.let { return it }
         return runCatching {
-            val bitmap = BitmapFactory.decodeResource(context.resources, R.drawable.rahma_avatar)
+            val bitmap = BitmapFactory.decodeResource(context.resources, R.drawable.mrtubi_app_icon_1795338076767)
                 ?: return null
             ByteArrayOutputStream().use { out ->
                 bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
@@ -106,7 +167,7 @@ object MediaSessionMetadataFactory {
             .setTitle(title)
             .setDisplayTitle(title)
             .setArtist(artist)
-            .setAlbumArtist("رحمة رياض")
+            .setAlbumArtist(artist)
             .setAlbumTitle(albumTitle)
             .setSubtitle(subtitle)
             .setIsPlayable(true)
@@ -132,7 +193,7 @@ object MediaSessionMetadataFactory {
             builder.setArtworkData(fallbackArtworkBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
         } else if (context != null) {
             builder.setArtworkUri(
-                Uri.parse("android.resource://${context.packageName}/${R.drawable.rahma_avatar}")
+                Uri.parse("android.resource://${context.packageName}/${R.drawable.mrtubi_app_icon_1795338076767}")
             )
         }
 
@@ -146,10 +207,18 @@ object MediaSessionMetadataFactory {
         context: Context? = null,
         fallbackArtworkBytes: ByteArray? = context?.let { loadFallbackArtworkBytes(it) }
     ): MediaItem {
+        val parsedUri = runCatching { Uri.parse(streamUri) }.getOrNull()
         val builder = MediaItem.Builder()
             .setMediaId(song.id)
             .setUri(streamUri)
             .setMediaMetadata(buildMediaMetadata(song, context, fallbackArtworkBytes))
+        if (parsedUri != null) {
+            builder.setRequestMetadata(
+                MediaItem.RequestMetadata.Builder()
+                    .setMediaUri(parsedUri)
+                    .build()
+            )
+        }
 
         if (isHls) {
             builder.setMimeType(MimeTypes.APPLICATION_M3U8)

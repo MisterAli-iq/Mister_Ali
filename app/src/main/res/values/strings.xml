@@ -1,4 +1,5 @@
 <resources>
-    <string name="app_name">RahmaRiad</string>
+    <string name="app_name">✪Mr. Tubi</string>
     <string name="media_notification_channel_name">تشغيل الوسائط</string>
+    <string name="prayer_widget_description">عرض الصلاة القادمة والوقت المتبقي والتاريخ الهجري</string>
 </resources>
