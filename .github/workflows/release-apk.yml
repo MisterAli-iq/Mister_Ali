@@ -57,6 +57,7 @@ jobs:
         if: steps.check_release.outputs.exists == 'false' || github.event_name == 'workflow_dispatch'
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
           if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
             echo "Decoding signing keystore from GitHub Secret (DEBUG_KEYSTORE_BASE64)..."
@@ -76,6 +77,36 @@ jobs:
             exit 1
           fi
           echo "Signing keystore verified successfully."
+
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            echo "Writing app/google-services.json from GitHub Secret (GOOGLE_SERVICES_JSON)..."
+            printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          fi
+
+          if [ ! -s app/google-services.json ]; then
+            echo "::error::Missing app/google-services.json! Add its content as a GitHub Repository Secret named GOOGLE_SERVICES_JSON (Settings -> Secrets and variables -> Actions)."
+            exit 1
+          fi
+
+          python3 - <<'PY'
+          import json, pathlib, sys
+          p = pathlib.Path("app/google-services.json")
+          raw = p.read_text(encoding="utf-8-sig").strip()
+          try:
+              data = json.loads(raw)
+          except Exception as e:
+              print(f"::error::GOOGLE_SERVICES_JSON is not valid JSON: {e}")
+              sys.exit(1)
+          clients = data.get("client") or []
+          pkg = clients[0].get("client_info", {}).get("android_client_info", {}).get("package_name") if clients else None
+          oauth = clients[0].get("oauth_client", []) if clients else []
+          has_web = any(c.get("client_type") == 3 and c.get("client_id") for c in oauth)
+          if pkg != "com.aistudio.rahmariad.kmvzpq" or not has_web:
+              print(f"::error::Invalid GOOGLE_SERVICES_JSON (package_name={pkg}, has_web_client={has_web})")
+              sys.exit(1)
+          p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+          print(f"Verified google-services.json for {pkg} with web OAuth client.")
+          PY
 
           if [ ! -f .env ]; then
             if [ -f .env.example ]; then
@@ -98,7 +129,16 @@ jobs:
 
       - name: Build signed Android APK
         if: steps.check_release.outputs.exists == 'false' || github.event_name == 'workflow_dispatch'
-        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+        run: |
+          ./gradlew :app:processDebugGoogleServices --no-daemon --no-build-cache --no-configuration-cache --rerun-tasks
+          if ! grep -q 'default_web_client_id' app/build/generated/res/processDebugGoogleServices/values/values.xml 2>/dev/null; then
+            echo "::error::processDebugGoogleServices did not generate default_web_client_id!"
+            ls -la app/build/generated/res/processDebugGoogleServices/values/ || true
+            cat app/build/generated/res/processDebugGoogleServices/values/values.xml || true
+            exit 1
+          fi
+          echo "Verified generated default_web_client_id resource."
+          ./gradlew :app:assembleDebug --no-daemon --no-build-cache --no-configuration-cache
 
       - name: Package release APK asset
         if: steps.check_release.outputs.exists == 'false' || github.event_name == 'workflow_dispatch'
