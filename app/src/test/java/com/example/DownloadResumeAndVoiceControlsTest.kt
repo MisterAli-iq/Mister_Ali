@@ -110,6 +110,47 @@ class DownloadResumeAndVoiceControlsTest {
     }
 
     @Test
+    fun googleVideoRangeHelpers_andPartialCompatibilityCheck_preventCorruptionAnd403s() {
+        val gvUrl = "https://rr3---sn-ab5l6nzy.googlevideo.com/videoplayback?expire=1999999999&clen=18452310&itag=137"
+        assertTrue(DownloadEngineManager.isGoogleVideoMediaUrl(gvUrl))
+        assertFalse(DownloadEngineManager.isGoogleVideoMediaUrl("https://invidious.example.com/latest_version?id=abc"))
+        assertEquals(18452310L, DownloadEngineManager.extractClenFromUrl(gvUrl))
+        assertEquals(null, DownloadEngineManager.extractClenFromUrl("https://example.com/video.mp4"))
+
+        val ranged1 = DownloadEngineManager.buildGoogleVideoRangeUrl(gvUrl, 0L, 1_048_575L)
+        assertTrue(ranged1.endsWith("&range=0-1048575"))
+        // Replacing an existing range= param must not duplicate range=
+        val ranged2 = DownloadEngineManager.buildGoogleVideoRangeUrl(ranged1, 1_048_576L, 2_097_151L)
+        assertTrue(ranged2.endsWith("&range=1048576-2097151"))
+        assertEquals(1, Regex("range=").findAll(ranged2).count())
+
+        // Same stream size -> compatible for exact-byte resume
+        assertFalse(
+            DownloadEngineManager.isPartialFileIncompatibleWithNewStream(
+                existingPartialBytes = 5_000_000L,
+                probedNewTotalBytes = 18_452_310L,
+                savedCheckpointTotalBytes = 18_452_310L
+            )
+        )
+        // Different stream size after fallback/new itag -> incompatible (must reset instead of appending & corrupting)
+        assertTrue(
+            DownloadEngineManager.isPartialFileIncompatibleWithNewStream(
+                existingPartialBytes = 5_000_000L,
+                probedNewTotalBytes = 14_100_000L,
+                savedCheckpointTotalBytes = 18_452_310L
+            )
+        )
+        // Partial larger than new stream -> incompatible
+        assertTrue(
+            DownloadEngineManager.isPartialFileIncompatibleWithNewStream(
+                existingPartialBytes = 9_000_000L,
+                probedNewTotalBytes = 7_500_000L,
+                savedCheckpointTotalBytes = -1L
+            )
+        )
+    }
+
+    @Test
     fun tonePitchAndSpeedMath_isSmoothContinuousAndMonotonic() {
         val (centerPitch, centerSpeed) = AudioVoiceEffect.computeTonePitchAndSpeed(0f)
         assertEquals(1.0f, centerPitch, 0.001f)

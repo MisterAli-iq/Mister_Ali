@@ -1,5 +1,7 @@
 package com.example.model
 
+import androidx.compose.runtime.Immutable
+
 enum class AppThemeMode(val titleArabic: String, val subtitleArabic: String) {
     YOUTUBE_DARK("الوضع الداكن الرسمي", "الخلفية الداكنة الكلاسيكية مع تباين مريح"),
     AMOLED_BLACK("أسود AMOLED فاحم", "مثالي لشاشات OLED وتوفير البطارية"),
@@ -56,6 +58,7 @@ enum class PlayerEngineMode(val titleArabic: String) {
     WEB_ALTERNATIVE("المشغل البديل المدمج")
 }
 
+@Immutable
 data class EchoDspParams(
     val sendLevel: Float,
     val roomLevelMb: Short,
@@ -449,6 +452,7 @@ enum class LinkSourceType(
     }
 }
 
+@Immutable
 data class LinkSourceConfig(
     val enabled: Boolean = true,
     val quality: PreferredQuality = PreferredQuality.HIGH,
@@ -473,6 +477,7 @@ fun defaultLinkSourceConfigs(): Map<LinkSourceType, LinkSourceConfig> = mapOf(
     )
 )
 
+@Immutable
 data class AppSettings(
     val themeMode: AppThemeMode = AppThemeMode.LIGHT,
     val accentColor: AppAccentColor = AppAccentColor.BLUE,

@@ -76,7 +76,22 @@ jobs:
             echo "::error::Invalid debug.keystore! Verify that the DEBUG_KEYSTORE_BASE64 secret contains the exact Base64 text from debug.keystore.base64."
             exit 1
           fi
-          echo "Signing keystore verified successfully."
+
+          # Derive release keystore with the EXACT SAME signing certificate (SHA-1/SHA-256)
+          # so R8-optimized Release APKs install seamlessly over prior versions without data loss
+          rm -f my-upload-key.jks
+          keytool -importkeystore \
+            -srckeystore debug.keystore \
+            -srcstorepass android \
+            -srcalias androiddebugkey \
+            -srckeypass android \
+            -destkeystore my-upload-key.jks \
+            -deststoretype PKCS12 \
+            -deststorepass android \
+            -destalias upload \
+            -destkeypass android \
+            -noprompt
+          echo "Signing keystore verified and release alias prepared successfully."
 
           if [ -n "$GOOGLE_SERVICES_JSON" ]; then
             echo "Writing app/google-services.json from GitHub Secret (GOOGLE_SERVICES_JSON)..."
@@ -127,26 +142,30 @@ jobs:
         if: steps.check_release.outputs.exists == 'false' || github.event_name == 'workflow_dispatch'
         uses: gradle/actions/setup-gradle@v6
 
-      - name: Build signed Android APK
+      - name: Build R8-optimized signed Release APK
         if: steps.check_release.outputs.exists == 'false' || github.event_name == 'workflow_dispatch'
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: android
+          KEY_PASSWORD: android
         run: |
-          ./gradlew :app:processDebugGoogleServices --no-daemon --no-build-cache --no-configuration-cache --rerun-tasks
-          if ! grep -q 'default_web_client_id' app/build/generated/res/processDebugGoogleServices/values/values.xml 2>/dev/null; then
-            echo "::error::processDebugGoogleServices did not generate default_web_client_id!"
-            ls -la app/build/generated/res/processDebugGoogleServices/values/ || true
-            cat app/build/generated/res/processDebugGoogleServices/values/values.xml || true
+          ./gradlew :app:processReleaseGoogleServices --no-daemon --no-build-cache --no-configuration-cache --rerun-tasks
+          if ! grep -q 'default_web_client_id' app/build/generated/res/processReleaseGoogleServices/values/values.xml 2>/dev/null; then
+            echo "::error::processReleaseGoogleServices did not generate default_web_client_id!"
+            ls -la app/build/generated/res/processReleaseGoogleServices/values/ || true
+            cat app/build/generated/res/processReleaseGoogleServices/values/values.xml || true
             exit 1
           fi
-          echo "Verified generated default_web_client_id resource."
-          ./gradlew :app:assembleDebug --no-daemon --no-build-cache --no-configuration-cache
+          echo "Verified generated default_web_client_id resource for Release."
+          ./gradlew :app:assembleRelease -x lintVitalRelease --no-daemon --no-build-cache --no-configuration-cache
 
       - name: Package release APK asset
         if: steps.check_release.outputs.exists == 'false' || github.event_name == 'workflow_dispatch'
         id: apk
         run: |
-          APK_SOURCE="app/build/outputs/apk/debug/app-debug.apk"
+          APK_SOURCE="app/build/outputs/apk/release/app-release.apk"
           if [ ! -f "$APK_SOURCE" ]; then
-            echo "::error::Built APK not found at $APK_SOURCE"
+            echo "::error::Built Release APK not found at $APK_SOURCE"
             exit 1
           fi
           APK_ASSET="MrTubi-${{ steps.version.outputs.tag_name }}.apk"

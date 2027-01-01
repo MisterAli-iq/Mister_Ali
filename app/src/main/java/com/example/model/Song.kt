@@ -1,5 +1,7 @@
 package com.example.model
 
+import androidx.compose.runtime.Immutable
+
 enum class SongCategory(val displayName: String) {
     ALL("الكل"),
     FEATURED("أغاني مميزة"),
@@ -103,6 +105,7 @@ enum class DownloadStatus(val titleArabic: String) {
     }
 }
 
+@Immutable
 data class DownloadedMedia(
     val id: String,
     val songId: String,
@@ -134,6 +137,7 @@ data class DownloadedMedia(
         get() = downloadType != DownloadType.AUDIO_ONLY && widthPx > 0 && heightPx > widthPx
 }
 
+@Immutable
 data class DownloadProgressUpdate(
     val songId: String,
     val title: String,
@@ -149,6 +153,7 @@ data class DownloadProgressUpdate(
     val errorMessage: String = ""
 )
 
+@Immutable
 data class DownloadProgressState(
     val song: Song,
     val downloadType: DownloadType,
@@ -212,6 +217,7 @@ data class DownloadProgressState(
     }
 }
 
+@Immutable
 data class Song(
     val id: String,
     val title: String,
@@ -276,6 +282,7 @@ fun formatActionCountOnly(raw: String): String {
     return if (trimmed.isNotBlank() && trimmed.any { it.isDigit() }) trimmed else ""
 }
 
+@Immutable
 data class RahmaReel(
     val id: String,
     val title: String,
@@ -311,6 +318,7 @@ enum class ReelFilter(val displayName: String) {
     SAVED("المحفوظة")
 }
 
+@Immutable
 data class ReelComment(
     val id: String,
     val reelId: String,
@@ -322,6 +330,7 @@ data class ReelComment(
     val isFromYouTube: Boolean = false
 )
 
+@Immutable
 data class YouTubeChannelSummary(
     val channelId: String,
     val title: String,
@@ -334,6 +343,7 @@ data class YouTubeChannelSummary(
     val uploadsPlaylistId: String = ""
 )
 
+@Immutable
 data class AppNotification(
     val id: String,
     val songId: String? = null,
@@ -346,17 +356,20 @@ data class AppNotification(
     val linkedUrl: String? = null
 )
 
+@Immutable
 data class RecentPlayedItem(
     val song: Song,
     val playedAt: Long
 )
 
+@Immutable
 data class AppUser(
     val name: String,
     val email: String,
     val isGuest: Boolean = false
 )
 
+@Immutable
 data class ChannelPlaylist(
     val id: String,
     val title: String,
@@ -381,6 +394,7 @@ enum class ChannelVideoLayoutMode(val titleArabic: String) {
     GRID("عرض الشبكة")
 }
 
+@Immutable
 data class PublisherChannelPageData(
     val channelId: String = "",
     val title: String = "",
@@ -421,6 +435,7 @@ enum class SearchResultSortMode(val titleArabic: String) {
     MOST_VIEWED("الأكثر مشاهدة")
 }
 
+@Immutable
 data class SearchSuggestionItem(
     val query: String,
     val isFromHistory: Boolean,

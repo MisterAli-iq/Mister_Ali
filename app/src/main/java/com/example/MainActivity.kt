@@ -81,6 +81,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -539,9 +540,9 @@ fun RahmaRiadApp(
     val context = LocalContext.current
     val activity = context as? Activity
     val lifecycleOwner = LocalLifecycleOwner.current
-    val uiState by viewModel.uiState.collectAsState()
-    val playerState by viewModel.playerState.collectAsState()
-    val activePlayer by viewModel.activePlayer.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val playerState by viewModel.playerState.collectAsStateWithLifecycle()
+    val activePlayer by viewModel.activePlayer.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     // App Lock state: locks on cold launch and when returning from background after >15s (never during PiP)
@@ -617,27 +618,29 @@ fun RahmaRiadApp(
     var pendingBatchPlaylist by remember { mutableStateOf<Pair<String, List<Song>>?>(null) }
     var mediaInfoTarget by remember { mutableStateOf<MediaTargetItem?>(null) }
     var moveFolderTarget by remember { mutableStateOf<MediaTargetItem?>(null) }
-    val resolveMediaTargetForSong: (Song) -> MediaTargetItem? = { song ->
-        val matchedDownload = uiState.downloads.firstOrNull { dl ->
-            dl.status == com.example.model.DownloadStatus.COMPLETED &&
-                !dl.isCloudOnly &&
-                dl.localFilePath.isNotBlank() &&
-                (dl.songId == song.id ||
-                    (song.youtubeVideoId.isNotBlank() && dl.youtubeVideoId == song.youtubeVideoId) ||
-                    (!song.localFilePath.isNullOrBlank() && dl.localFilePath == song.localFilePath))
-        }
-        val matchedLocal = if (matchedDownload == null) {
-            uiState.localFiles.firstOrNull { lf ->
-                "local_${lf.id}" == song.id ||
-                    lf.id == song.id ||
-                    (!song.localFilePath.isNullOrBlank() && (lf.folderPath == song.localFilePath || lf.uriString == song.localFilePath)) ||
-                    (!song.externalUrl.isNullOrBlank() && lf.uriString == song.externalUrl)
+    val resolveMediaTargetForSong: (Song) -> MediaTargetItem? = remember(uiState.downloads, uiState.localFiles) {
+        { song ->
+            val matchedDownload = uiState.downloads.firstOrNull { dl ->
+                dl.status == com.example.model.DownloadStatus.COMPLETED &&
+                    !dl.isCloudOnly &&
+                    dl.localFilePath.isNotBlank() &&
+                    (dl.songId == song.id ||
+                        (song.youtubeVideoId.isNotBlank() && dl.youtubeVideoId == song.youtubeVideoId) ||
+                        (!song.localFilePath.isNullOrBlank() && dl.localFilePath == song.localFilePath))
             }
-        } else null
-        when {
-            matchedDownload != null -> MediaTargetItem.fromDownloadedMedia(matchedDownload)
-            matchedLocal != null -> MediaTargetItem.fromLocalFile(matchedLocal)
-            else -> MediaTargetItem.fromSong(song)
+            val matchedLocal = if (matchedDownload == null) {
+                uiState.localFiles.firstOrNull { lf ->
+                    "local_${lf.id}" == song.id ||
+                        lf.id == song.id ||
+                        (!song.localFilePath.isNullOrBlank() && (lf.folderPath == song.localFilePath || lf.uriString == song.localFilePath)) ||
+                        (!song.externalUrl.isNullOrBlank() && lf.uriString == song.externalUrl)
+                }
+            } else null
+            when {
+                matchedDownload != null -> MediaTargetItem.fromDownloadedMedia(matchedDownload)
+                matchedLocal != null -> MediaTargetItem.fromLocalFile(matchedLocal)
+                else -> MediaTargetItem.fromSong(song)
+            }
         }
     }
     val activeAddons = remember(uiState.addonStates) {

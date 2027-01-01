@@ -63,6 +63,7 @@ import com.example.media.VolumeBoostManager
 import com.example.model.VolumeBoostScope
 import com.example.media.RahmaPlaybackService
 import com.google.common.util.concurrent.ListenableFuture
+import com.example.data.cache.DevicePerformanceProfile
 import com.example.data.firebase.ChannelSubscriptionDeduplicator
 import com.example.data.firebase.FirebaseRepository
 import com.example.data.local.AppDatabase
@@ -180,6 +181,7 @@ enum class PortraitVideoSource {
     LIBRARY
 }
 
+@androidx.compose.runtime.Immutable
 data class ChannelUiState(
     val channelId: String = "",
     val channelHandle: String = "",
@@ -225,6 +227,7 @@ data class ChannelUiState(
     val errorMessage: String? = null
 )
 
+@androidx.compose.runtime.Immutable
 data class PlayerUiState(
     val currentSong: Song? = null,
     val isPlaying: Boolean = false,
@@ -276,6 +279,7 @@ data class PlayerUiState(
  * Isolated high-frequency playback progress state collected ONLY by active player progress bars/timers
  * (MiniPlayer, YouTubePlayer, CarModeOverlay) so continuous playback ticks never recompose the app root.
  */
+@androidx.compose.runtime.Immutable
 data class PlaybackProgressUiState(
     val currentPositionSeconds: Int = 0,
     val durationSeconds: Int = 0,
@@ -302,6 +306,7 @@ sealed interface LinkPreviewState {
     data class Error(val message: String) : LinkPreviewState
 }
 
+@androidx.compose.runtime.Immutable
 data class AuthUserUi(
     val uid: String,
     val displayName: String,
@@ -322,6 +327,7 @@ data class AuthUserUi(
     val isSyncingYouTubeAccount: Boolean = false
 )
 
+@androidx.compose.runtime.Immutable
 data class BluetoothAudioDeviceUi(
     val id: String,
     val name: String,
@@ -333,6 +339,7 @@ data class BluetoothAudioDeviceUi(
     val deviceKey: String = ""
 )
 
+@androidx.compose.runtime.Immutable
 data class UiState(
     val currentTab: ScreenTab = ScreenTab.HOME,
     val tabBackStack: List<ScreenTab> = emptyList(),
@@ -469,6 +476,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var savedSongBeforeKarbalaLive: Song? = null
     @Volatile
     private var activeShortTitleForPrayer: String? = null
+    @Volatile
+    private var bluetoothObserversRegistered: Boolean = false
+    @Volatile
+    private var localMediaObserversInitialized: Boolean = false
+    @Volatile
+    private var pendingHomeRecompute: Boolean = false
+    @Volatile
+    private var pendingShortsRecompute: Boolean = false
 
     val prayerCoordinator: PrayerFeatureCoordinator by lazy {
         PrayerFeatureCoordinator(
@@ -1071,6 +1086,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 sortOption = initialSettings.homeSortOption,
                 showShortClipsInHome = initialSettings.homeShowShortClips,
                 searchIsGridView = initialSettings.searchIsGridView,
+                isLoadingFeed = restoredPrimaryTab == ScreenTab.HOME && isInternetAvailable(),
                 isOffline = !isInternetAvailable(),
                 addonStates = addonManager.addonStates.value,
                 vaultItems = addonManager.vaultItems.value,
@@ -1287,37 +1303,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         startPositionSyncLoop()
 
-        // Fetch YouTube feed once cleanly (skipping duplicate fetches within session cache TTL)
-        refreshChannelFeed(force = false)
         // Always enable automatic zero-permission local media availability without any permission prompt dialog
         settingsManager.setLocalAccessPromptSeen()
         viewModelScope.launch(Dispatchers.IO + vmExceptionHandler) {
             runCatching { registerNetworkObserver() }
         }
 
-        // Stagger secondary startup I/O work so first frames render immediately without main-thread contention
-        viewModelScope.launch(vmExceptionHandler) {
-            delay(750L)
-            withContext(Dispatchers.IO) {
-                runCatching { registerBluetoothObservers() }
-                runCatching { refreshBluetoothDevices() }
+        // Strict lazy tab-scoped startup: ONLY load data belonging to the initially visible tab.
+        // Hidden tabs (Home, Local Files, Downloads, Shorts, Bluetooth) stay completely idle until opened.
+        when (restoredPrimaryTab) {
+            ScreenTab.HOME -> {
+                refreshChannelFeed(force = false)
             }
-        }
-        if (initialSettings.showLocalDeviceFiles) {
-            viewModelScope.launch(vmExceptionHandler) {
-                delay(1_200L)
-                scanDeviceMedia(silent = true, force = false)
-                registerLocalMediaObservers(initialSettings.grantedLocalFolderUris.toSet())
+            ScreenTab.LOCAL_FILES -> {
+                if (initialSettings.showLocalDeviceFiles) {
+                    viewModelScope.launch(vmExceptionHandler) {
+                        delay(350L)
+                        if (_uiState.value.currentTab == ScreenTab.LOCAL_FILES) {
+                            localMediaObserversInitialized = true
+                            registerLocalMediaObservers(initialSettings.grantedLocalFolderUris.toSet())
+                            scanDeviceMedia(silent = true, force = false)
+                        }
+                    }
+                }
             }
-        }
-        viewModelScope.launch(vmExceptionHandler) {
-            delay(2_200L)
-            if (initialSettings.downloadStorageLocation == DownloadStorageLocation.CUSTOM_FOLDER &&
-                initialSettings.customDownloadTreeUri.isNotBlank()
-            ) {
-                repository.syncCustomDownloadFolderVideos(initialSettings.customDownloadTreeUri)
+            ScreenTab.DOWNLOADS -> {
+                viewModelScope.launch(vmExceptionHandler) {
+                    delay(450L)
+                    if (_uiState.value.currentTab == ScreenTab.DOWNLOADS) {
+                        if (initialSettings.downloadStorageLocation == DownloadStorageLocation.CUSTOM_FOLDER &&
+                            initialSettings.customDownloadTreeUri.isNotBlank()
+                        ) {
+                            repository.syncCustomDownloadFolderVideos(initialSettings.customDownloadTreeUri)
+                        }
+                        triggerDownloadedVideoRecognition(allowOnline = isInternetAvailable())
+                    }
+                }
             }
-            triggerDownloadedVideoRecognition(allowOnline = isInternetAvailable())
+            else -> {
+                refreshChannelFeed(force = false)
+            }
         }
 
         // Observe live YouTube channel media + local device VIDEO files + featured prefs + settings
@@ -1528,42 +1553,67 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val (activeSettings, isOfflineNow) = settingsAndOffline
                     val (combinedSongs, featuredOnly, combinedReels) = feeds
                     val dislikedKw = settingsManager.dislikedKeywords.value
+                    val snapshot = _uiState.value
+                    val activeTab = snapshot.currentTab
+                    val isSearchVisible = snapshot.isSearchResultsVisible
+                    val needsHomeFeed = activeTab == ScreenTab.HOME || isSearchVisible
+                    val needsShortsFeed = activeTab == ScreenTab.SHORTS || (activeTab == ScreenTab.HOME && activeSettings.showReelsInHome)
+                    if (!needsHomeFeed) {
+                        pendingHomeRecompute = true
+                    }
+                    if (!needsShortsFeed) {
+                        pendingShortsRecompute = true
+                    }
                     val (shortsReels, homeShelfReels, sortedSongs, featuredFiltered, offlineSearchVideos) = withContext(Dispatchers.Default) {
                         val current = _uiState.value
-                        val scoped = buildScopedReels(
-                            rawReels = combinedReels,
-                            injectedReels = current.injectedShortReels,
-                            settings = activeSettings,
-                            dislikedIds = current.dislikedIds,
-                            dislikedKeywords = dislikedKw,
-                            isOffline = isOfflineNow
-                        )
-                        val sorted = applyFilterAndSearch(
-                            allSongs = combinedSongs,
-                            smartRemoteSongs = if (isOfflineNow) emptyList() else current.smartSearchResults,
-                            category = current.selectedCategory,
-                            query = current.searchQuery,
-                            settings = activeSettings,
-                            sortOption = current.sortOption,
-                            likedIds = current.likedIds,
-                            sourceFilter = current.selectedHomeSourceFilter,
-                            favoriteSongs = current.favoriteSongs,
-                            recentPlayed = current.recentPlayed,
-                            searchHistory = current.searchHistory,
-                            dislikedIds = current.dislikedIds,
-                            dislikedKeywords = dislikedKw,
-                            showShortClipsInHome = current.showShortClipsInHome
-                        )
-                        val sig = homeFeedSignature(
-                            category = current.selectedCategory,
-                            query = current.searchQuery,
-                            sortOption = current.sortOption,
-                            sourceFilter = current.selectedHomeSourceFilter,
-                            showShortClipsInHome = current.showShortClipsInHome,
-                            settings = activeSettings
-                        )
-                        val stabilizedSongs = applyPinnedHomeOrderIfMatching(sorted, sig)
-                        val feat = RahmaCatalog.filterHomeShortClips(featuredOnly, current.showShortClipsInHome)
+                        val scoped = if (needsShortsFeed) {
+                            pendingShortsRecompute = false
+                            buildScopedReels(
+                                rawReels = combinedReels,
+                                injectedReels = current.injectedShortReels,
+                                settings = activeSettings,
+                                dislikedIds = current.dislikedIds,
+                                dislikedKeywords = dislikedKw,
+                                isOffline = isOfflineNow
+                            )
+                        } else {
+                            current.reels to current.homeReels
+                        }
+                        val stabilizedSongs = if (needsHomeFeed) {
+                            pendingHomeRecompute = false
+                            val sorted = applyFilterAndSearch(
+                                allSongs = combinedSongs,
+                                smartRemoteSongs = if (isOfflineNow) emptyList() else current.smartSearchResults,
+                                category = current.selectedCategory,
+                                query = current.searchQuery,
+                                settings = activeSettings,
+                                sortOption = current.sortOption,
+                                likedIds = current.likedIds,
+                                sourceFilter = current.selectedHomeSourceFilter,
+                                favoriteSongs = current.favoriteSongs,
+                                recentPlayed = current.recentPlayed,
+                                searchHistory = current.searchHistory,
+                                dislikedIds = current.dislikedIds,
+                                dislikedKeywords = dislikedKw,
+                                showShortClipsInHome = current.showShortClipsInHome
+                            )
+                            val sig = homeFeedSignature(
+                                category = current.selectedCategory,
+                                query = current.searchQuery,
+                                sortOption = current.sortOption,
+                                sourceFilter = current.selectedHomeSourceFilter,
+                                showShortClipsInHome = current.showShortClipsInHome,
+                                settings = activeSettings
+                            )
+                            applyPinnedHomeOrderIfMatching(sorted, sig)
+                        } else {
+                            current.songs
+                        }
+                        val feat = if (needsHomeFeed) {
+                            RahmaCatalog.filterHomeShortClips(featuredOnly, current.showShortClipsInHome)
+                        } else {
+                            current.featuredSongs
+                        }
                         val offlineSearch = if (isOfflineNow &&
                             current.isSearchResultsVisible &&
                             current.searchQuery.isNotBlank() &&
@@ -1590,15 +1640,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         current.copy(
                             isOffline = isOfflineNow,
                             allSongs = combinedSongs,
-                            featuredSongs = featuredFiltered as List<Song>,
-                            songs = sortedSongs as List<Song>,
+                            featuredSongs = if (needsHomeFeed) featuredFiltered as List<Song> else current.featuredSongs,
+                            songs = if (needsHomeFeed) sortedSongs as List<Song> else current.songs,
                             allRawReels = combinedReels,
-                            reels = if (current.scopedLocalShortsFolderName != null && current.scopedLocalShortsReels.isNotEmpty()) {
+                            reels = if (!needsShortsFeed) {
+                                current.reels
+                            } else if (current.scopedLocalShortsFolderName != null && current.scopedLocalShortsReels.isNotEmpty()) {
                                 current.scopedLocalShortsReels
                             } else {
                                 shortsReels as List<RahmaReel>
                             },
-                            homeReels = homeShelfReels as List<RahmaReel>,
+                            homeReels = if (needsShortsFeed) homeShelfReels as List<RahmaReel> else current.homeReels,
                             smartSearchResults = if (isOfflineNow) emptyList() else current.smartSearchResults,
                             searchVideoResults = (offlineSearchVideos as? List<Song>) ?: current.searchVideoResults,
                             searchChannelResults = if (isOfflineNow) emptyList() else current.searchChannelResults,
@@ -1608,48 +1660,72 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
         }
 
-        // Single coalesced background recomputation loop for favorites, dislikes, likes, history, and settings changes
+        // Single coalesced background recomputation loop scoped strictly to the active visible tab
         viewModelScope.launch(Dispatchers.Default + vmExceptionHandler) {
             derivedRecomputeTrigger.collectLatest { tick ->
                 if (tick == 0L) return@collectLatest
                 delay(120)
                 val current = _uiState.value
+                val activeTab = current.currentTab
+                val isSearchVisible = current.isSearchResultsVisible
+                val needsHomeFeed = activeTab == ScreenTab.HOME || isSearchVisible
+                val needsShortsFeed = activeTab == ScreenTab.SHORTS || (activeTab == ScreenTab.HOME && current.settings.showReelsInHome)
+                if (!needsHomeFeed) {
+                    pendingHomeRecompute = true
+                }
+                if (!needsShortsFeed) {
+                    pendingShortsRecompute = true
+                }
+                if (!needsHomeFeed && !needsShortsFeed) {
+                    return@collectLatest
+                }
+
                 val dislikedKw = settingsManager.dislikedKeywords.value
                 val isOfflineNow = offlineStatusFlow.value || current.isOffline
-                val (shortsReels, homeShelfReels) = buildScopedReels(
-                    rawReels = current.allRawReels.ifEmpty { current.reels },
-                    injectedReels = current.injectedShortReels,
-                    settings = current.settings,
-                    dislikedIds = current.dislikedIds,
-                    dislikedKeywords = dislikedKw,
-                    isOffline = isOfflineNow
-                )
-                val sortedSongs = applyFilterAndSearch(
-                    allSongs = current.allSongs,
-                    smartRemoteSongs = if (isOfflineNow) emptyList() else current.smartSearchResults,
-                    category = current.selectedCategory,
-                    query = current.searchQuery,
-                    settings = current.settings,
-                    sortOption = current.sortOption,
-                    likedIds = current.likedIds,
-                    sourceFilter = current.selectedHomeSourceFilter,
-                    favoriteSongs = current.favoriteSongs,
-                    recentPlayed = current.recentPlayed,
-                    searchHistory = current.searchHistory,
-                    dislikedIds = current.dislikedIds,
-                    dislikedKeywords = dislikedKw,
-                    showShortClipsInHome = current.showShortClipsInHome
-                )
-                val sig = homeFeedSignature(
-                    category = current.selectedCategory,
-                    query = current.searchQuery,
-                    sortOption = current.sortOption,
-                    sourceFilter = current.selectedHomeSourceFilter,
-                    showShortClipsInHome = current.showShortClipsInHome,
-                    settings = current.settings
-                )
-                val stabilizedSongs = applyPinnedHomeOrderIfMatching(sortedSongs, sig)
-                val updatedSearchVideoResults = if (current.isSearchResultsVisible &&
+                val (shortsReels, homeShelfReels) = if (needsShortsFeed) {
+                    pendingShortsRecompute = false
+                    buildScopedReels(
+                        rawReels = current.allRawReels.ifEmpty { current.reels },
+                        injectedReels = current.injectedShortReels,
+                        settings = current.settings,
+                        dislikedIds = current.dislikedIds,
+                        dislikedKeywords = dislikedKw,
+                        isOffline = isOfflineNow
+                    )
+                } else {
+                    current.reels to current.homeReels
+                }
+                val stabilizedSongs = if (needsHomeFeed) {
+                    pendingHomeRecompute = false
+                    val sortedSongs = applyFilterAndSearch(
+                        allSongs = current.allSongs,
+                        smartRemoteSongs = if (isOfflineNow) emptyList() else current.smartSearchResults,
+                        category = current.selectedCategory,
+                        query = current.searchQuery,
+                        settings = current.settings,
+                        sortOption = current.sortOption,
+                        likedIds = current.likedIds,
+                        sourceFilter = current.selectedHomeSourceFilter,
+                        favoriteSongs = current.favoriteSongs,
+                        recentPlayed = current.recentPlayed,
+                        searchHistory = current.searchHistory,
+                        dislikedIds = current.dislikedIds,
+                        dislikedKeywords = dislikedKw,
+                        showShortClipsInHome = current.showShortClipsInHome
+                    )
+                    val sig = homeFeedSignature(
+                        category = current.selectedCategory,
+                        query = current.searchQuery,
+                        sortOption = current.sortOption,
+                        sourceFilter = current.selectedHomeSourceFilter,
+                        showShortClipsInHome = current.showShortClipsInHome,
+                        settings = current.settings
+                    )
+                    applyPinnedHomeOrderIfMatching(sortedSongs, sig)
+                } else {
+                    current.songs
+                }
+                val updatedSearchVideoResults = if (isSearchVisible &&
                     current.searchQuery.isNotBlank() &&
                     current.searchTargetType == YouTubeSearchTargetType.VIDEOS
                 ) {
@@ -1697,18 +1773,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 _uiState.update { latest ->
                     latest.copy(
-                        songs = stabilizedSongs,
-                        reels = if (latest.scopedLocalShortsFolderName != null && latest.scopedLocalShortsReels.isNotEmpty()) {
+                        songs = if (needsHomeFeed) stabilizedSongs else latest.songs,
+                        reels = if (!needsShortsFeed) {
+                            latest.reels
+                        } else if (latest.scopedLocalShortsFolderName != null && latest.scopedLocalShortsReels.isNotEmpty()) {
                             latest.scopedLocalShortsReels
                         } else {
                             shortsReels
                         },
-                        homeReels = homeShelfReels,
+                        homeReels = if (needsShortsFeed) homeShelfReels else latest.homeReels,
                         searchVideoResults = updatedSearchVideoResults
                     )
                 }
-                // Warm top 2 Shorts streams & thumbnails only when top IDs actually change and not boosting playback
-                if (shortsReels.isNotEmpty() && !isOfflineNow && !AppCacheManager.isBoostCurrentlyActive()) {
+                // Warm top 2 Shorts streams ONLY while the user is actually inside the Shorts tab
+                if (activeTab == ScreenTab.SHORTS &&
+                    shortsReels.isNotEmpty() &&
+                    !isOfflineNow &&
+                    !AppCacheManager.isBoostCurrentlyActive()
+                ) {
                     val topReels = shortsReels.take(2)
                     val topReelIds = topReels.map { it.id }
                     if (topReelIds != lastPreloadedReelIds) {
@@ -1718,27 +1800,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             reels = topReels,
                             preferredQuality = current.settings.preferredQuality,
                             maxResolveCount = 2,
-                            maxChunkPrefetchCount = 2,
+                            maxChunkPrefetchCount = if (DevicePerformanceProfile.effectiveTier(getApplication<Application>()) == DevicePerformanceProfile.PerformanceTier.LOW_END) 1 else 2,
                             scope = "shorts_warm",
                             startFromMostReplayed = current.settings.shortsMostReplayedEnabled,
                             targetHeightPx = current.settings.effectiveFixedQualityHeightPx
                         )
                     }
                 }
-                // Predictive lookahead: pre-resolve top 3 visible online Home videos only when top IDs change
-                if (stabilizedSongs.isNotEmpty() && !isOfflineNow && !AppCacheManager.isBoostCurrentlyActive()) {
+                // Lightweight lookahead ONLY while the user is actively viewing the Home tab (never from hidden tabs)
+                if (activeTab == ScreenTab.HOME &&
+                    !isSearchVisible &&
+                    stabilizedSongs.isNotEmpty() &&
+                    !isOfflineNow &&
+                    !AppCacheManager.isBoostCurrentlyActive()
+                ) {
                     val topOnlineSongs = stabilizedSongs
                         .filterNot { it.id.startsWith("local_") }
-                        .take(3)
+                        .take(2)
                     val topSongIds = topOnlineSongs.map { it.id }
                     if (topOnlineSongs.isNotEmpty() && topSongIds != lastPreloadedHomeIds) {
                         lastPreloadedHomeIds = topSongIds
+                        val chunkPrefetch = if (DevicePerformanceProfile.effectiveTier(getApplication<Application>()) == DevicePerformanceProfile.PerformanceTier.HIGH_END) 1 else 0
                         AppCacheManager.preloadSongsStreamsAndChunks(
                             context = getApplication(),
                             songs = topOnlineSongs,
                             preferredQuality = current.settings.preferredQuality,
-                            maxResolveCount = 3,
-                            maxChunkPrefetchCount = 1,
+                            maxResolveCount = 1,
+                            maxChunkPrefetchCount = chunkPrefetch,
                             scope = "home_stream",
                             targetHeightPx = current.settings.effectiveFixedQualityHeightPx
                         )
@@ -2026,7 +2114,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (previousSourceSignature != null || s.equalizerEnabled) {
                     AudioEqualizerManager.syncFromSettings(s)
                 }
-                if (previousSourceSignature != null) {
+                if (previousSourceSignature != null && (localMediaObserversInitialized || _uiState.value.currentTab == ScreenTab.LOCAL_FILES)) {
                     registerLocalMediaObservers(s.grantedLocalFolderUris.toSet())
                 }
 
@@ -5847,6 +5935,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 smartSearchJob?.cancel()
                 groundedSearchJob?.cancel()
                 AppCacheManager.cancelScopeWork("home")
+                AppCacheManager.cancelScopeWork("home_stream")
+                AppCacheManager.cancelScopeWork("home_thumbs")
                 _uiState.update {
                     it.copy(
                         isLoadingFeed = false,
@@ -5859,6 +5949,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 shortsSocialFetchJob?.cancel()
                 loadMoreShortsJob?.cancel()
                 AppCacheManager.cancelScopeWork("shorts")
+                AppCacheManager.cancelScopeWork("shorts_warm")
                 _uiState.update { it.copy(isLoadingMoreShorts = false) }
             }
             ScreenTab.LOCAL_FILES -> {
@@ -5989,22 +6080,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 selectedLibraryTab = if (tab == ScreenTab.DOWNLOADS) current.selectedLibraryTab.coerceIn(0, 1) else current.selectedLibraryTab
             )
         }
-        if (tab == ScreenTab.LOCAL_FILES && _uiState.value.settings.showLocalDeviceFiles) {
-            scanDeviceMedia(silent = true, force = false)
-        } else if (tab == ScreenTab.DOWNLOADS) {
-            val activeSettings = _uiState.value.settings
-            if (activeSettings.downloadStorageLocation == DownloadStorageLocation.CUSTOM_FOLDER &&
-                activeSettings.customDownloadTreeUri.isNotBlank()
-            ) {
-                viewModelScope.launch(vmExceptionHandler) {
-                    repository.syncCustomDownloadFolderVideos(activeSettings.customDownloadTreeUri)
+        when (tab) {
+            ScreenTab.HOME -> {
+                if (pendingHomeRecompute) {
+                    pendingHomeRecompute = false
+                    derivedRecomputeTrigger.value = derivedRecomputeTrigger.value + 1L
+                }
+                if (lastFeedFetchAtMs == 0L && !_uiState.value.isOffline) {
+                    refreshChannelFeed(force = false)
+                }
+            }
+            ScreenTab.LOCAL_FILES -> {
+                if (_uiState.value.settings.showLocalDeviceFiles) {
+                    if (!localMediaObserversInitialized) {
+                        localMediaObserversInitialized = true
+                        registerLocalMediaObservers(_uiState.value.settings.grantedLocalFolderUris.toSet())
+                    }
+                    scanDeviceMedia(silent = true, force = false)
+                }
+            }
+            ScreenTab.DOWNLOADS -> {
+                val activeSettings = _uiState.value.settings
+                if (activeSettings.downloadStorageLocation == DownloadStorageLocation.CUSTOM_FOLDER &&
+                    activeSettings.customDownloadTreeUri.isNotBlank()
+                ) {
+                    viewModelScope.launch(vmExceptionHandler) {
+                        repository.syncCustomDownloadFolderVideos(activeSettings.customDownloadTreeUri)
+                        triggerDownloadedVideoRecognition(allowOnline = isInternetAvailable())
+                    }
+                } else {
                     triggerDownloadedVideoRecognition(allowOnline = isInternetAvailable())
                 }
-            } else {
-                triggerDownloadedVideoRecognition(allowOnline = isInternetAvailable())
             }
-        } else if (tab == ScreenTab.SHORTS && _uiState.value.reels.isEmpty() && !_uiState.value.isOffline) {
-            refreshShortsFeed(force = false)
+            ScreenTab.SHORTS -> {
+                if (pendingShortsRecompute) {
+                    pendingShortsRecompute = false
+                    derivedRecomputeTrigger.value = derivedRecomputeTrigger.value + 1L
+                }
+                if (_uiState.value.reels.isEmpty() && !_uiState.value.isOffline) {
+                    refreshShortsFeed(force = false)
+                }
+            }
+            else -> {}
         }
     }
 
@@ -11543,6 +11660,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshBluetoothDevices() {
         val context = getApplication<Application>()
         viewModelScope.launch(Dispatchers.IO) {
+            if (!bluetoothObserversRegistered) {
+                bluetoothObserversRegistered = true
+                runCatching { registerBluetoothObservers() }
+            }
             val results = linkedMapOf<String, BluetoothAudioDeviceUi>()
             val hasBtConnect = hasBluetoothConnectPermission(context)
             val btManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
@@ -11964,13 +12085,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             connectMediaController()
         }
         resumeRefreshJob?.cancel()
-        resumeRefreshJob = viewModelScope.launch(vmExceptionHandler) {
-            delay(650L)
-            withContext(Dispatchers.IO) {
-                runCatching { refreshBluetoothDevices() }
-            }
-            if (_uiState.value.settings.showLocalDeviceFiles) {
-                scanDeviceMedia(silent = true, force = false)
+        val activeTabOnResume = _uiState.value.currentTab
+        val shouldRefreshBluetooth = bluetoothObserversRegistered
+        val shouldScanLocalOnResume = activeTabOnResume == ScreenTab.LOCAL_FILES &&
+            _uiState.value.settings.showLocalDeviceFiles
+        if (shouldRefreshBluetooth || shouldScanLocalOnResume) {
+            resumeRefreshJob = viewModelScope.launch(vmExceptionHandler) {
+                delay(650L)
+                if (shouldRefreshBluetooth) {
+                    withContext(Dispatchers.IO) {
+                        runCatching { refreshBluetoothDevices() }
+                    }
+                }
+                if (shouldScanLocalOnResume && _uiState.value.currentTab == ScreenTab.LOCAL_FILES) {
+                    scanDeviceMedia(silent = true, force = false)
+                }
             }
         }
     }

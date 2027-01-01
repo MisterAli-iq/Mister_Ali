@@ -318,6 +318,38 @@ object DownloadEngineManager {
         return contentRange.substring(slashIdx + 1).trim().toLongOrNull()?.takeIf { it > 0L }
     }
 
+    internal fun isGoogleVideoMediaUrl(url: String): Boolean {
+        val clean = url.trim()
+        if (clean.isBlank()) return false
+        val host = runCatching { java.net.URI(clean).host?.lowercase() }.getOrNull() ?: return false
+        return host == "googlevideo.com" || host.endsWith(".googlevideo.com")
+    }
+
+    internal fun extractClenFromUrl(url: String): Long? {
+        val match = Regex("""[?&]clen=(\d+)""").find(url) ?: return null
+        return match.groupValues.getOrNull(1)?.toLongOrNull()?.takeIf { it > 0L }
+    }
+
+    internal fun buildGoogleVideoRangeUrl(url: String, start: Long, end: Long): String {
+        val stripped = url
+            .replace(Regex("""([?&])range=[^&]*&"""), "$1")
+            .replace(Regex("""[?&]range=[^&]*$"""), "")
+        val sep = if (stripped.contains("?")) "&" else "?"
+        return "${stripped}${sep}range=${start}-${end}"
+    }
+
+    internal fun isPartialFileIncompatibleWithNewStream(
+        existingPartialBytes: Long,
+        probedNewTotalBytes: Long?,
+        savedCheckpointTotalBytes: Long
+    ): Boolean {
+        if (existingPartialBytes <= 0L) return false
+        if (probedNewTotalBytes == null || probedNewTotalBytes <= 0L) return false
+        if (existingPartialBytes > probedNewTotalBytes) return true
+        if (savedCheckpointTotalBytes > 0L && savedCheckpointTotalBytes != probedNewTotalBytes) return true
+        return false
+    }
+
     private fun buildMediaRequest(
         url: String,
         requestHeaders: Map<String, String>,
@@ -342,13 +374,23 @@ object DownloadEngineManager {
         url: String,
         requestHeaders: Map<String, String>
     ): Long? {
+        if (isGoogleVideoMediaUrl(url)) {
+            extractClenFromUrl(url)?.let { return it }
+        }
         return runCatching {
             val probeReq = buildMediaRequest(url, requestHeaders, "bytes=0-0")
             downloadClient.newCall(probeReq).execute().use { resp ->
-                if (resp.code != 206) return@use null
-                val respCt = resp.header("Content-Type")?.lowercase().orEmpty()
-                if (respCt.contains("text/html") || respCt.contains("application/xhtml")) return@use null
-                parseTotalBytesFromContentRange(resp.header("Content-Range"))
+                if (resp.code == 206) {
+                    val respCt = resp.header("Content-Type")?.lowercase().orEmpty()
+                    if (respCt.contains("text/html") || respCt.contains("application/xhtml")) return@use null
+                    return@use parseTotalBytesFromContentRange(resp.header("Content-Range"))
+                }
+                if (resp.code == 200) {
+                    val respCt = resp.header("Content-Type")?.lowercase().orEmpty()
+                    if (respCt.contains("text/html") || respCt.contains("application/xhtml")) return@use null
+                    return@use resp.header("Content-Length")?.trim()?.toLongOrNull()?.takeIf { it > 1024L }
+                }
+                null
             }
         }.getOrNull()
     }
@@ -386,10 +428,17 @@ object DownloadEngineManager {
                 return probedTotal
             }
 
-            val chunks = computeResumableChunkRanges(existingLen, probedTotal)
+            val isGoogleVideo = isGoogleVideoMediaUrl(url)
+            val effectiveChunkSize = if (isGoogleVideo && probedTotal > 4_000_000L) {
+                STANDARD_CHUNK_BYTES
+            } else {
+                null
+            }
+            val chunks = computeResumableChunkRanges(existingLen, probedTotal, effectiveChunkSize)
             if (chunks.isEmpty()) return existingLen
 
-            val pipelineDepth = lookahead.coerceIn(1, 3)
+            val maxPipeline = if (isGoogleVideo) 2 else 3
+            val pipelineDepth = lookahead.coerceIn(1, maxPipeline)
             val chunkChannel = kotlinx.coroutines.channels.Channel<kotlinx.coroutines.Deferred<ByteArray>>(capacity = pipelineDepth)
 
             coroutineScope {
@@ -515,15 +564,41 @@ object DownloadEngineManager {
             throw IllegalStateException("حجم الجزء غير صالح ($rawExpectedLong)")
         }
         val expectedSize = rawExpectedLong.toInt()
+        val useGoogleRangeQuery = isGoogleVideoMediaUrl(url)
+        val out = ByteArray(expectedSize)
+        var offset = 0
         var lastErr: Throwable? = null
-        for (chunkTry in 1..3) {
+        var retriesUsed = 0
+        val maxRetries = 4
+
+        while (offset < expectedSize && retriesUsed < maxRetries) {
             if (isPausedOrCancelled(downloadId) || !currentCoroutineContext().isActive) {
                 throw PauseOrCancelInterrupt()
             }
+            val subStart = range.first + offset.toLong()
+            val subEnd = range.last
+            val offsetBeforeAttempt = offset
             try {
-                val req = buildMediaRequest(url, requestHeaders, "bytes=${range.first}-${range.last}")
+                val req = if (useGoogleRangeQuery) {
+                    buildMediaRequest(
+                        url = buildGoogleVideoRangeUrl(url, subStart, subEnd),
+                        requestHeaders = requestHeaders,
+                        rangeHeader = null
+                    )
+                } else {
+                    buildMediaRequest(
+                        url = url,
+                        requestHeaders = requestHeaders,
+                        rangeHeader = "bytes=${subStart}-${subEnd}"
+                    )
+                }
                 downloadClient.newCall(req).execute().use { resp ->
-                    if (resp.code != 206 && !(resp.code == 200 && range.first == 0L)) {
+                    val statusOk = if (useGoogleRangeQuery) {
+                        resp.code == 200 || resp.code == 206
+                    } else {
+                        resp.code == 206 || (resp.code == 200 && subStart == 0L)
+                    }
+                    if (!statusOk) {
                         if (resp.code == 403 || resp.code == 410 || resp.code == 404 || resp.code == 302) {
                             onServerLinkExpired()
                         }
@@ -535,8 +610,6 @@ object DownloadEngineManager {
                         throw IllegalStateException("استجابة غير صالحة من الخادم")
                     }
                     val body = resp.body ?: throw IllegalStateException("استجابة فارغة من الخادم")
-                    val out = ByteArray(expectedSize)
-                    var offset = 0
                     body.byteStream().use { input ->
                         while (offset < expectedSize) {
                             if (isPausedOrCancelled(downloadId) || !currentCoroutineContext().isActive) {
@@ -551,8 +624,12 @@ object DownloadEngineManager {
                     if (offset == expectedSize) {
                         return out
                     }
-                    if (offset > 0 && resp.code == 206) {
-                        throw IllegalStateException("استجابة جزئية غير مكتملة ($offset/$expectedSize)")
+                    // Server closed socket early — preserve already-read bytes and continue remaining sub-range!
+                    if (offset > offsetBeforeAttempt) {
+                        lastErr = IllegalStateException("استجابة جزئية غير مكتملة ($offset/$expectedSize)")
+                        retriesUsed++
+                        if (retriesUsed < maxRetries) delay(150L * retriesUsed)
+                        continue
                     }
                     throw IllegalStateException("فشل قراءة الجزء ($offset/$expectedSize)")
                 }
@@ -566,9 +643,11 @@ object DownloadEngineManager {
                 if (msg.contains("403") || msg.contains("410") || msg.contains("404") || t is OutOfMemoryError) {
                     throw IllegalStateException(msg.ifBlank { "تعذر تحميل جزء من الملف" }, t)
                 }
-                if (chunkTry < 3) delay(160L * chunkTry)
+                retriesUsed++
+                if (retriesUsed < maxRetries) delay(180L * retriesUsed)
             }
         }
+        if (offset == expectedSize) return out
         throw (lastErr as? Exception) ?: IllegalStateException(lastErr?.message ?: "تعذر تحميل جزء من الملف", lastErr)
     }
 
@@ -1379,13 +1458,15 @@ object DownloadEngineManager {
         var preferSafeProgressive = false
         var preferHlsThisAttempt = false
         var triedHlsAtTargetQuality = false
-        val effectiveMaxAttempts = maxAttempts.coerceAtLeast(5)
+        var stalledProgressAttempts = 0
+        val effectiveMaxAttempts = maxAttempts.coerceAtLeast(6)
         val extractedYtId = MediaStreamResolver.extractYouTubeId(sourceUrl).ifBlank { song.youtubeVideoId.trim() }
 
         var attempt = 0
         while (attempt < effectiveMaxAttempts) {
             attempt++
             if (isPausedOrCancelled(downloadId) || !coroutineContext.isActive) return
+            val bytesAtAttemptStart = measureExistingPartialBytes(targetFile.absolutePath)
 
             var currentAttemptUrl: String? = null
             var pairedAudioPartFile: File? = null
@@ -1633,13 +1714,23 @@ object DownloadEngineManager {
                 } else 0L
 
                 val checkpoint = readPartCheckpointMeta(targetFile.absolutePath)
-                // If user resumed after pause/error and the server still serves the same size, preserve exact partial bytes!
-                // If a different quality fallback stream was forced after exhausting retries on a 0-byte start, sizes won't conflict.
-                if (probedVideoTotal != null && probedVideoTotal > 0L && partialFile.exists() && partialFile.length() > probedVideoTotal) {
-                    runCatching { RandomAccessFile(partialFile, "rw").use { it.setLength(probedVideoTotal) } }
+                // Preserve exact partial bytes when resuming the SAME stream; reset ONLY if the newly resolved
+                // stream has a different byte length (different client/itag/quality) to prevent corrupting the file!
+                if (partialFile.exists() && isPartialFileIncompatibleWithNewStream(
+                        existingPartialBytes = partialFile.length(),
+                        probedNewTotalBytes = probedVideoTotal,
+                        savedCheckpointTotalBytes = checkpoint.videoTotalBytes
+                    )
+                ) {
+                    runCatching { partialFile.delete() }
                 }
-                if (audioTemp != null && probedAudioTotal > 0L && audioTemp.exists() && audioTemp.length() > probedAudioTotal) {
-                    runCatching { RandomAccessFile(audioTemp, "rw").use { it.setLength(probedAudioTotal) } }
+                if (audioTemp != null && audioTemp.exists() && isPartialFileIncompatibleWithNewStream(
+                        existingPartialBytes = audioTemp.length(),
+                        probedNewTotalBytes = probedAudioTotal.takeIf { it > 0L },
+                        savedCheckpointTotalBytes = checkpoint.audioTotalBytes
+                    )
+                ) {
+                    runCatching { audioTemp.delete() }
                 }
 
                 val effectiveVideoTotal = probedVideoTotal ?: checkpoint.videoTotalBytes.takeIf { it > 0L }
@@ -1780,6 +1871,8 @@ object DownloadEngineManager {
                         val muxedOk = muxMp4VideoAndAudio(partialFile, audioTemp, targetFile)
                         if (!muxedOk || !targetFile.exists() || targetFile.length() <= 1024L) {
                             runCatching { targetFile.delete() }
+                            // Clear incompatible/unmuxable partial tracks so the fallback attempt starts cleanly!
+                            clearAllPartialArtifactsForPath(targetFile.absolutePath)
                             MediaStreamResolver.reportPlaybackFailure(candidateUrl, sourceUrl, song.youtubeVideoId, coolDownClient = false)
                             if (!triedHlsAtTargetQuality) {
                                 preferHlsThisAttempt = true
@@ -1811,22 +1904,30 @@ object DownloadEngineManager {
             } catch (t: Throwable) {
                 // Never delete partial files on transient errors — preserve exact downloaded bytes for resume!
                 lastError = (t as? Exception) ?: IllegalStateException(t.message ?: "تعذر إكمال التنزيل", t)
-                downloadedBytes = measureExistingPartialBytes(targetFile.absolutePath).coerceAtLeast(downloadedBytes)
+                val currentOnDiskBytes = measureExistingPartialBytes(targetFile.absolutePath)
+                downloadedBytes = currentOnDiskBytes.coerceAtLeast(downloadedBytes)
+                if (currentOnDiskBytes <= bytesAtAttemptStart) {
+                    stalledProgressAttempts++
+                } else {
+                    stalledProgressAttempts = 0
+                }
                 Log.w(TAG, "Download $downloadId attempt $attempt/$effectiveMaxAttempts failed at $downloadedBytes bytes: ${t.message}")
                 if (isPausedOrCancelled(downloadId)) return
                 currentAttemptUrl?.let { failedUrl ->
                     MediaStreamResolver.reportPlaybackFailure(failedUrl, sourceUrl, song.youtubeVideoId)
                 }
                 forceFreshUrl = true
-                // If we already have verified partial bytes on disk, keep retrying the EXACT same quality/stream
-                // with a refreshed signed URL so we resume from the exact byte offset without restarting from 0%!
-                val hasSavedPartialProgress = measureExistingPartialBytes(targetFile.absolutePath) > 0L
-                if (type == DownloadType.FULL_VIDEO && !hasSavedPartialProgress) {
-                    if (attempt == 1 && !triedHlsAtTargetQuality) {
+                // Keep resuming the exact same quality once if bytes are actively advancing;
+                // if progress is stalled (0 new bytes or repeated failures), escalate to HLS / progressive / lower quality!
+                val shouldEscalateFallback = currentOnDiskBytes <= 0L || stalledProgressAttempts >= 2 || attempt >= 3
+                if (type == DownloadType.FULL_VIDEO && shouldEscalateFallback) {
+                    if (!triedHlsAtTargetQuality) {
                         preferHlsThisAttempt = true
-                    } else if (attempt == 2) {
+                    } else if (!preferSafeProgressive) {
+                        clearAllPartialArtifactsForPath(targetFile.absolutePath)
                         preferSafeProgressive = true
-                    } else if (attempt >= 3) {
+                    } else {
+                        clearAllPartialArtifactsForPath(targetFile.absolutePath)
                         preferSafeProgressive = true
                         activeDownloadQuality = MainViewModel.nextLowerQuality(activeDownloadQuality)
                         triedHlsAtTargetQuality = false
@@ -2615,6 +2716,45 @@ object DownloadEngineManager {
         }.getOrNull()
     }
 
+    private suspend fun fetchHlsSegmentBytesWithRetries(
+        segUrl: String,
+        requestHeaders: Map<String, String>,
+        downloadId: String,
+        label: String
+    ): ByteArray {
+        var lastErr: Throwable? = null
+        for (tryNum in 1..3) {
+            if (isPausedOrCancelled(downloadId) || !currentCoroutineContext().isActive) {
+                throw PauseOrCancelInterrupt()
+            }
+            try {
+                val segReq = buildMediaRequest(segUrl, requestHeaders)
+                downloadClient.newCall(segReq).execute().use { segResp ->
+                    if (!segResp.isSuccessful && segResp.code != 206) {
+                        val code = segResp.code
+                        if (code == 403 || code == 404 || code == 410) {
+                            throw IllegalStateException("$label HTTP $code")
+                        }
+                        throw IllegalStateException("$label transient HTTP $code")
+                    }
+                    return segResp.body?.bytes() ?: ByteArray(0)
+                }
+            } catch (p: PauseOrCancelInterrupt) {
+                throw p
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                lastErr = t
+                val msg = t.message.orEmpty()
+                if (msg.contains("HTTP 403") || msg.contains("HTTP 404") || msg.contains("HTTP 410")) {
+                    throw t
+                }
+                if (tryNum < 3) delay(200L * tryNum)
+            }
+        }
+        throw (lastErr ?: IllegalStateException("$label failed"))
+    }
+
     private suspend fun downloadHlsToFile(
         context: Context,
         dao: com.example.data.local.AppDao,
@@ -2791,16 +2931,12 @@ object DownloadEngineManager {
                         val fetchedBytesList = coroutineScope {
                             batch.map { segUrl ->
                                 async(Dispatchers.IO) {
-                                    if (isPausedOrCancelled(downloadId) || !currentCoroutineContext().isActive) {
-                                        throw PauseOrCancelInterrupt()
-                                    }
-                                    val segReq = buildMediaRequest(segUrl, requestHeaders)
-                                    downloadClient.newCall(segReq).execute().use { segResp ->
-                                        if (!segResp.isSuccessful && segResp.code != 206) {
-                                            throw IllegalStateException("HLS segment HTTP ${segResp.code}")
-                                        }
-                                        segResp.body?.bytes() ?: ByteArray(0)
-                                    }
+                                    fetchHlsSegmentBytesWithRetries(
+                                        segUrl = segUrl,
+                                        requestHeaders = requestHeaders,
+                                        downloadId = downloadId,
+                                        label = "HLS segment"
+                                    )
                                 }
                             }.awaitAll()
                         }
@@ -2898,16 +3034,12 @@ object DownloadEngineManager {
                                     val fetchedAudioList = coroutineScope {
                                         aBatch.map { aSegUrl ->
                                             async(Dispatchers.IO) {
-                                                if (isPausedOrCancelled(downloadId) || !currentCoroutineContext().isActive) {
-                                                    throw PauseOrCancelInterrupt()
-                                                }
-                                                val aReq = buildMediaRequest(aSegUrl, requestHeaders)
-                                                downloadClient.newCall(aReq).execute().use { aResp ->
-                                                    if (!aResp.isSuccessful && aResp.code != 206) {
-                                                        throw IllegalStateException("HLS audio segment HTTP ${aResp.code}")
-                                                    }
-                                                    aResp.body?.bytes() ?: ByteArray(0)
-                                                }
+                                                fetchHlsSegmentBytesWithRetries(
+                                                    segUrl = aSegUrl,
+                                                    requestHeaders = requestHeaders,
+                                                    downloadId = downloadId,
+                                                    label = "HLS audio segment"
+                                                )
                                             }
                                         }.awaitAll()
                                     }

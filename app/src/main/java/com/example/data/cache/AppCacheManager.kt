@@ -410,19 +410,21 @@ object AppCacheManager {
         val appCtx = context.applicationContext ?: context
         if (simpleCache != null) {
             cacheScope.launch(Dispatchers.IO) {
+                delay(400L)
                 runCatching { MediaStreamResolver.initPersistence(appCtx) }
-                runCatching { MediaStreamResolver.prewarmNetworkConnectionsAsync() }
                 runCatching { OfficialChannelFeedService.initHttpCache(appCtx) }
             }
             return
         }
         if (warmingJob?.isActive == true) return
         warmingJob = cacheScope.launch(Dispatchers.IO) {
+            // Defer non-essential disk/socket warmups past first-frame rendering for snappier cold start
+            delay(500L)
             runCatching { hasDrmRenderNode() }
-            runCatching { getOrCreateSimpleCache(appCtx) }
             runCatching { MediaStreamResolver.initPersistence(appCtx) }
-            runCatching { MediaStreamResolver.prewarmNetworkConnectionsAsync() }
             runCatching { OfficialChannelFeedService.initHttpCache(appCtx) }
+            delay(800L)
+            runCatching { getOrCreateSimpleCache(appCtx) }
         }
     }
 
@@ -508,7 +510,7 @@ object AppCacheManager {
                         .build()
                 }
                 .respectCacheHeaders(false)
-                .crossfade(if (DevicePerformanceProfile.isLiteModeActive) 0 else 70)
+                .crossfade(false)
                 .allowRgb565(true)
                 .allowHardware(!shouldAvoidHardwareGpuBuffers())
                 .build()

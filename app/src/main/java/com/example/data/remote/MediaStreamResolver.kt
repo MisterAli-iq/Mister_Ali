@@ -1970,14 +1970,28 @@ object MediaStreamResolver {
             }
         }
 
-        // Single fast probe: GET without Range for HLS playlists, GET Range: bytes=0-1023 for binary media streams
+        // Single fast probe: GET without Range for HLS playlists, &range=0-1023 for googlevideo.com,
+        // and HTTP Range: bytes=0-1023 for other binary media servers
         return try {
             val isHls = isHlsStreamUrl(candidateUrl)
+            val isGoogleVideo = !isHls && runCatching {
+                val host = java.net.URI(candidateUrl.trim()).host?.lowercase()
+                host == "googlevideo.com" || (host != null && host.endsWith(".googlevideo.com"))
+            }.getOrDefault(false)
+            val probeUrl = if (isGoogleVideo) {
+                val stripped = candidateUrl
+                    .replace(Regex("""([?&])range=[^&]*&"""), "$1")
+                    .replace(Regex("""[?&]range=[^&]*$"""), "")
+                val sep = if (stripped.contains("?")) "&" else "?"
+                "${stripped}${sep}range=0-1023"
+            } else {
+                candidateUrl
+            }
             val probeReq = Request.Builder()
-                .url(candidateUrl)
+                .url(probeUrl)
                 .get()
                 .apply {
-                    if (!isHls) {
+                    if (!isHls && !isGoogleVideo) {
                         header("Range", "bytes=0-1023")
                     }
                     applyHeaders(this)
