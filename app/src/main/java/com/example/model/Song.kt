@@ -131,7 +131,8 @@ data class DownloadedMedia(
     val isCloudOnly: Boolean = false,
     val cloudDownloadKey: String = "",
     val widthPx: Int = 0,
-    val heightPx: Int = 0
+    val heightPx: Int = 0,
+    val frameRateFps: Float = 0f
 ) {
     val isPortraitVideo: Boolean
         get() = downloadType != DownloadType.AUDIO_ONLY && widthPx > 0 && heightPx > widthPx

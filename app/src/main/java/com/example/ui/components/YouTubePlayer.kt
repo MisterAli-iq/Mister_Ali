@@ -11,6 +11,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -576,9 +577,8 @@ fun YouTubePlayer(
     } else if (isFullscreen) {
         (0.18f + 0.82f * fullscreenProgress.value.coerceIn(0f, 1f)).coerceIn(0.18f, 1f)
     } else {
-        val enterOverlayAlpha = fullscreenProgress.value.coerceIn(0f, 1f)
-        val normalAlpha = (1f - (dragOffsetY.value / 720f)).coerceIn(0.15f, 1f)
-        maxOf(normalAlpha, enterOverlayAlpha)
+        // Keep the video completely bright and clear (never fade to black) while dragging down to minimize
+        1f
     }
     val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val effectiveStatusBarTopDp = if (isFullscreen) {
@@ -667,9 +667,9 @@ fun YouTubePlayer(
                 coroutineScope.launch {
                     dragOffsetY.animateTo(
                         targetValue = 0f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = 1800f
+                        animationSpec = tween(
+                            durationMillis = 480,
+                            easing = FastOutSlowInEasing
                         )
                     )
                 }
@@ -969,9 +969,9 @@ fun YouTubePlayer(
                         coroutineScope.launch {
                             dragOffsetY.animateTo(
                                 targetValue = 0f,
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                    stiffness = 3400f
+                                animationSpec = tween(
+                                    durationMillis = 480,
+                                    easing = FastOutSlowInEasing
                                 )
                             )
                         }
@@ -4122,7 +4122,13 @@ private fun Modifier.playerInteractiveGestures(
                 reportedEnd = true
                 when (mode) {
                     PlayerDragAxisMode.MINIMIZE_DOWN -> {
-                        latestOnMinimizeEnd(totalDy >= thresholdPx || (totalDy >= thresholdPx * 0.65f && lastDeltaY > 12f))
+                        latestOnMinimizeEnd(
+                            shouldMinimizeOnDragRelease(
+                                totalDy = totalDy,
+                                lastDeltaY = lastDeltaY,
+                                thresholdPx = thresholdPx
+                            )
+                        )
                     }
                     PlayerDragAxisMode.FULLSCREEN_ENTER_DOWN -> {
                         latestOnFullscreenEnd(totalDy >= thresholdPx || (totalDy >= thresholdPx * 0.60f && lastDeltaY > 10f))
@@ -4151,6 +4157,15 @@ private fun Modifier.playerInteractiveGestures(
             }
         }
     }
+}
+
+internal fun shouldMinimizeOnDragRelease(
+    totalDy: Float,
+    lastDeltaY: Float,
+    thresholdPx: Float
+): Boolean {
+    if (lastDeltaY < -3f) return false
+    return totalDy >= thresholdPx || (totalDy >= thresholdPx * 0.65f && lastDeltaY > 10f)
 }
 
 private fun Modifier.dragDownToMinimize(
@@ -4197,7 +4212,13 @@ private fun Modifier.dragDownToMinimize(
             }
             if (isDraggingDown) {
                 reportedEnd = true
-                onDragEnd(totalDy >= thresholdPx || (totalDy >= thresholdPx * 0.65f && lastDeltaY > 12f))
+                onDragEnd(
+                    shouldMinimizeOnDragRelease(
+                        totalDy = totalDy,
+                        lastDeltaY = lastDeltaY,
+                        thresholdPx = thresholdPx
+                    )
+                )
             }
         } finally {
             if (isDraggingDown && !reportedEnd) {

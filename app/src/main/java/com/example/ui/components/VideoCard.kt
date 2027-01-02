@@ -652,7 +652,7 @@ fun VideoCard(
 
                         val isVideoItem = !song.mediaType.equals("AUDIO", ignoreCase = true)
 
-                        if (isVideoItem && onEditVideo != null) {
+                        if (isVideoItem && onEditVideo != null && !AppAddonId.PRO_MONTAGE_STUDIO.isComingSoon) {
                             DropdownMenuItem(
                                 text = {
                                     Text(
@@ -676,7 +676,7 @@ fun VideoCard(
                             )
                         }
 
-                        if (onConvertToMp3 != null) {
+                        if (onConvertToMp3 != null && !AppAddonId.AUDIO_STUDIO.isComingSoon) {
                             DropdownMenuItem(
                                 text = { Text("تحويل إلى MP3", color = customTheme.textPrimary) },
                                 leadingIcon = {
@@ -1156,7 +1156,7 @@ fun GridVideoCard(
 
             val isVideoItemGrid = !song.mediaType.equals("AUDIO", ignoreCase = true)
 
-            if (isVideoItemGrid && onEditVideo != null) {
+            if (isVideoItemGrid && onEditVideo != null && !AppAddonId.PRO_MONTAGE_STUDIO.isComingSoon) {
                 DropdownMenuItem(
                     text = {
                         Text(
@@ -1180,7 +1180,7 @@ fun GridVideoCard(
                 )
             }
 
-            if (onConvertToMp3 != null) {
+            if (onConvertToMp3 != null && !AppAddonId.AUDIO_STUDIO.isComingSoon) {
                 DropdownMenuItem(
                     text = { Text("تحويل إلى MP3", color = customTheme.textPrimary) },
                     leadingIcon = {

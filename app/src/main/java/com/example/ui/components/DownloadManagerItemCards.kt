@@ -139,6 +139,17 @@ private fun resolveRecognizedChannelName(item: DownloadedMedia, song: Song): Str
     return DownloadedVideoRecognizer.sanitizeChannelName(song.composer)
 }
 
+private fun formatVerifiedQualityBadge(item: DownloadedMedia): String {
+    if (item.downloadType == DownloadType.AUDIO_ONLY) return ""
+    val shortSide = if (item.widthPx > 0 && item.heightPx > 0) minOf(item.widthPx, item.heightPx) else 0
+    val fpsInt = if (item.frameRateFps > 0f) kotlin.math.round(item.frameRateFps).toInt() else 0
+    return when {
+        shortSide >= 100 -> com.example.model.PreferredQuality.formatHeightWithFpsBadge(shortSide, fpsInt)
+        fpsInt > 0 -> "${fpsInt}fps"
+        else -> ""
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun DownloadGridItemCard(
@@ -522,8 +533,12 @@ internal fun DownloadGridItemCard(
                         )
                     }
                     Spacer(modifier = Modifier.height(2.dp))
+                    val verifiedBadge = remember(item.downloadType, item.widthPx, item.heightPx, item.frameRateFps) {
+                        formatVerifiedQualityBadge(item)
+                    }
                     val completedMetaLine = buildList {
                         add(if (isCloudPending) "محفوظ في السحابة" else "تم التحميل")
+                        if (verifiedBadge.isNotBlank()) add(verifiedBadge)
                         if (effectiveSize.isNotBlank() && effectiveSize != "0 KB") add(effectiveSize)
                         if (publishTimeLabel.isNotBlank()) add(publishTimeLabel)
                     }.joinToString(" • ")
@@ -835,8 +850,12 @@ internal fun DownloadListItemCard(
                             )
                         }
                         Spacer(modifier = Modifier.height(2.dp))
+                        val verifiedBadge = remember(item.downloadType, item.widthPx, item.heightPx, item.frameRateFps) {
+                            formatVerifiedQualityBadge(item)
+                        }
                         val completedMetaLine = buildList {
                             add(if (isCloudPending) "محفوظ في السحابة" else "تم التحميل")
+                            if (verifiedBadge.isNotBlank()) add(verifiedBadge)
                             if (effectiveSize.isNotBlank() && effectiveSize != "0 KB") add(effectiveSize)
                             if (publishTimeLabel.isNotBlank()) add(publishTimeLabel)
                         }.joinToString(" • ")
@@ -1215,7 +1234,7 @@ private fun DownloadItemOptionsMenuButton(
                 )
             }
             val isCompletedLocalFile = effectiveStatus == DownloadStatus.COMPLETED && !item.isCloudOnly
-            if (isCompletedLocalFile && item.downloadType == DownloadType.FULL_VIDEO) {
+            if (isCompletedLocalFile && item.downloadType == DownloadType.FULL_VIDEO && !AppAddonId.PRO_MONTAGE_STUDIO.isComingSoon) {
                 DropdownMenuItem(
                     text = {
                         Text(
@@ -1235,7 +1254,7 @@ private fun DownloadItemOptionsMenuButton(
                     modifier = Modifier.testTag("download_video_editor_${item.id}")
                 )
             }
-            if (isCompletedLocalFile) {
+            if (isCompletedLocalFile && !AppAddonId.AUDIO_STUDIO.isComingSoon) {
                 DropdownMenuItem(
                     text = { Text("تحويل إلى MP3", color = customTheme.textPrimary) },
                     leadingIcon = {

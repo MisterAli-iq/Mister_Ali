@@ -2854,7 +2854,7 @@ private fun AutoLocalMediaGridCard(
                 },
                 modifier = Modifier.testTag("local_grid_option_rename_${file.id}")
             )
-            if (mediaType == "VIDEO") {
+            if (mediaType == "VIDEO" && !AppAddonId.PRO_MONTAGE_STUDIO.isComingSoon) {
                 DropdownMenuItem(
                     text = {
                         Text(
@@ -2877,17 +2877,19 @@ private fun AutoLocalMediaGridCard(
                     modifier = Modifier.testTag("local_grid_option_video_editor_${file.id}")
                 )
             }
-            DropdownMenuItem(
-                text = { Text("تحويل إلى MP3", color = customTheme.textPrimary) },
-                leadingIcon = {
-                    Icon(Icons.Default.AudioFile, contentDescription = null, tint = AppAddonId.PRO_MONTAGE_STUDIO.accentEndColor)
-                },
-                onClick = {
-                    showMenu = false
-                    onConvertToAudio()
-                },
-                modifier = Modifier.testTag("local_grid_option_audio_studio_${file.id}")
-            )
+            if (!AppAddonId.AUDIO_STUDIO.isComingSoon) {
+                DropdownMenuItem(
+                    text = { Text("تحويل إلى MP3", color = customTheme.textPrimary) },
+                    leadingIcon = {
+                        Icon(Icons.Default.AudioFile, contentDescription = null, tint = AppAddonId.PRO_MONTAGE_STUDIO.accentEndColor)
+                    },
+                    onClick = {
+                        showMenu = false
+                        onConvertToAudio()
+                    },
+                    modifier = Modifier.testTag("local_grid_option_audio_studio_${file.id}")
+                )
+            }
             DropdownMenuItem(
                 text = { Text("معلومات الفيديو", color = customTheme.textPrimary) },
                 leadingIcon = {
@@ -3129,7 +3131,7 @@ private fun AutoLocalMediaListCard(
                         },
                         modifier = Modifier.testTag("local_list_option_rename_${file.id}")
                     )
-                    if (mediaType == "VIDEO") {
+                    if (mediaType == "VIDEO" && !AppAddonId.PRO_MONTAGE_STUDIO.isComingSoon) {
                         DropdownMenuItem(
                             text = {
                                 Text(
@@ -3152,15 +3154,17 @@ private fun AutoLocalMediaListCard(
                             modifier = Modifier.testTag("local_list_option_video_editor_${file.id}")
                         )
                     }
-                    DropdownMenuItem(
-                        text = { Text("تحويل إلى MP3", color = customTheme.textPrimary) },
-                        leadingIcon = { Icon(Icons.Default.AudioFile, contentDescription = null, tint = AppAddonId.PRO_MONTAGE_STUDIO.accentEndColor) },
-                        onClick = {
-                            showListMenu = false
-                            onConvertToAudio()
-                        },
-                        modifier = Modifier.testTag("local_list_option_audio_studio_${file.id}")
-                    )
+                    if (!AppAddonId.AUDIO_STUDIO.isComingSoon) {
+                        DropdownMenuItem(
+                            text = { Text("تحويل إلى MP3", color = customTheme.textPrimary) },
+                            leadingIcon = { Icon(Icons.Default.AudioFile, contentDescription = null, tint = AppAddonId.PRO_MONTAGE_STUDIO.accentEndColor) },
+                            onClick = {
+                                showListMenu = false
+                                onConvertToAudio()
+                            },
+                            modifier = Modifier.testTag("local_list_option_audio_studio_${file.id}")
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("معلومات الفيديو", color = customTheme.textPrimary) },
                         leadingIcon = { Icon(Icons.Default.Info, contentDescription = null, tint = Color(0xFF0EA5E9)) },

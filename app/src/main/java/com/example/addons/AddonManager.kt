@@ -129,6 +129,9 @@ class AddonManager(context: Context) {
         onProgress: (AddonInstallProgress) -> Unit = {}
     ): AddonState = withContext(AddonIsolationRuntime.dispatcherFor(id)) {
         val canonical = id.canonicalAddon
+        if (canonical.isComingSoon) {
+            return@withContext AddonState(id = canonical, isInstalled = false, isEnabled = false)
+        }
         val startedAt = System.currentTimeMillis()
         val files = buildAddonWorkspaceFiles(canonical)
         val totalBytes = files.sumOf { it.second.size.toLong() }.coerceAtLeast(1L)
@@ -237,6 +240,9 @@ class AddonManager(context: Context) {
      */
     fun installAddon(id: AppAddonId): AddonState {
         val canonical = id.canonicalAddon
+        if (canonical.isComingSoon) {
+            return AddonState(id = canonical, isInstalled = false, isEnabled = false)
+        }
         val startedAt = System.currentTimeMillis()
         val workspaceDir = ensureAddonWorkspaceDir(canonical)
         val files = buildAddonWorkspaceFiles(canonical)
@@ -336,19 +342,23 @@ class AddonManager(context: Context) {
 
     fun isAddonActive(id: AppAddonId): Boolean {
         val canonical = id.canonicalAddon
+        if (canonical.isComingSoon) return false
         return _addonStates.value[canonical]?.isActive == true
     }
 
     fun getActiveAddonsCount(): Int {
-        return AppAddonId.storeEntries.count { _addonStates.value[it]?.isActive == true }
+        return AppAddonId.availableStoreEntries.count { _addonStates.value[it]?.isActive == true }
     }
 
     fun getInstalledAddonsCount(): Int {
-        return AppAddonId.storeEntries.count { _addonStates.value[it]?.isInstalled == true }
+        return AppAddonId.availableStoreEntries.count { _addonStates.value[it]?.isInstalled == true }
     }
 
     fun setAddonEnabled(id: AppAddonId, enabled: Boolean): AddonState {
         val canonical = id.canonicalAddon
+        if (canonical.isComingSoon) {
+            return AddonState(id = canonical, isInstalled = false, isEnabled = false)
+        }
         val current = _addonStates.value[canonical] ?: AddonState(canonical)
         if (!current.isInstalled) {
             return if (enabled) installAddon(canonical) else current

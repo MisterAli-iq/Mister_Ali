@@ -1449,40 +1449,51 @@ internal fun SettingsPerformanceAccordionContent(
                     fontSize = 10.5.sp,
                     lineHeight = 14.5.sp
                 )
-                Row(
+                val fpsRows = VideoFrameRatePreference.entries.chunked(3)
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
-                    VideoFrameRatePreference.entries.forEach { pref ->
-                        val isSelected = settings.videoFrameRatePreference == pref
-                        Surface(
-                            onClick = {
-                                com.example.data.cache.DevicePerformanceProfile.setVideoFrameRatePreference(pref)
-                                onUpdateSettings(settings.copy(videoFrameRatePreference = pref))
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (isSelected) Color(0xFF0EA5E9) else customTheme.surface,
-                            border = BorderStroke(
-                                width = if (isSelected) 1.dp else 0.7.dp,
-                                color = if (isSelected) Color(0xFF0EA5E9) else customTheme.border.copy(alpha = 0.65f)
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("settings_video_fps_${pref.key}")
+                    fpsRows.forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
                         ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp)
-                            ) {
-                                Text(
-                                    text = pref.labelArabic,
-                                    color = if (isSelected) Color.White else customTheme.textPrimary,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                            rowItems.forEach { pref ->
+                                val isSelected = settings.videoFrameRatePreference == pref
+                                Surface(
+                                    onClick = {
+                                        com.example.data.cache.DevicePerformanceProfile.setVideoFrameRatePreference(pref)
+                                        onUpdateSettings(settings.copy(videoFrameRatePreference = pref))
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isSelected) Color(0xFF0EA5E9) else customTheme.surface,
+                                    border = BorderStroke(
+                                        width = if (isSelected) 1.dp else 0.7.dp,
+                                        color = if (isSelected) Color(0xFF0EA5E9) else customTheme.border.copy(alpha = 0.65f)
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("settings_video_fps_${pref.key}")
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp)
+                                    ) {
+                                        Text(
+                                            text = pref.labelArabic,
+                                            color = if (isSelected) Color.White else customTheme.textPrimary,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                            repeat(3 - rowItems.size) {
+                                Spacer(modifier = Modifier.weight(1f))
                             }
                         }
                     }
@@ -1490,9 +1501,9 @@ internal fun SettingsPerformanceAccordionContent(
             }
         }
 
-        // 3. High Display Refresh Rate (90/120Hz)
+        // 3. High Display Refresh Rate (90/120/144Hz)
         LuxurySettingsToggleTile(
-            title = "أعلى تردد للشاشة (90/120Hz)",
+            title = "أعلى تردد للشاشة (90/120/144Hz)",
             subtitle = "تمرير أكثر نعومة ومزامنة فريمات الفيديو على الشاشات الداعمة",
             icon = Icons.Default.AutoAwesome,
             iconTint = Color(0xFF0EA5E9),

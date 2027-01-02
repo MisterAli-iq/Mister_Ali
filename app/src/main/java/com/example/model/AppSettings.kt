@@ -19,11 +19,72 @@ enum class AppAccentColor(val titleArabic: String, val hex: Long) {
 
 enum class PreferredQuality(val titleArabic: String, val maxHeightPx: Int) {
     AUTO("تلقائي حسب الشبكة", 1080),
+    ULTRA_8K("4320p (8K فائقة جداً)", 4320),
+    ULTRA_4K("2160p (4K فائقة الدقة)", 2160),
+    QHD_1440("1440p (2K عالية جداً)", 1440),
     HIGH("1080p عالية الدقة", 1080),
     MEDIUM("720p متوسطة", 720),
     STANDARD_480("480p قياسية", 480),
     LOW_360("360p عادية", 360),
-    DATA_SAVER("توفير البيانات (360p)", 360)
+    LOW_240("240p منخفضة", 240),
+    LOW_144("144p توفير البيانات", 144),
+    DATA_SAVER("توفير البيانات (360p)", 360);
+
+    val shortChipLabel: String
+        get() = when (this) {
+            AUTO -> "تلقائي"
+            ULTRA_8K -> "8K"
+            ULTRA_4K -> "4K"
+            QHD_1440 -> "1440p"
+            HIGH -> "1080p"
+            MEDIUM -> "720p"
+            STANDARD_480 -> "480p"
+            LOW_360 -> "360p"
+            LOW_240 -> "240p"
+            LOW_144 -> "144p"
+            DATA_SAVER -> "توفير 360p"
+        }
+
+    companion object {
+        val standardDownloadHeightsDescending: List<Int> =
+            listOf(4320, 2160, 1440, 1080, 720, 480, 360, 240, 144)
+
+        val downloadTiersDescending: List<PreferredQuality> =
+            listOf(ULTRA_8K, ULTRA_4K, QHD_1440, HIGH, MEDIUM, STANDARD_480, LOW_360, LOW_240, LOW_144)
+
+        fun fromHeightPx(heightPx: Int): PreferredQuality = when {
+            heightPx >= 4000 -> ULTRA_8K
+            heightPx >= 2000 -> ULTRA_4K
+            heightPx >= 1350 -> QHD_1440
+            heightPx >= 1000 -> HIGH
+            heightPx >= 680 -> MEDIUM
+            heightPx >= 450 -> STANDARD_480
+            heightPx >= 330 -> LOW_360
+            heightPx >= 215 -> LOW_240
+            else -> LOW_144
+        }
+
+        fun formatHeightWithFpsBadge(heightPx: Int, fps: Int): String {
+            val base = when {
+                heightPx >= 4000 -> "8K"
+                heightPx >= 2000 -> "4K"
+                heightPx > 0 -> "${heightPx}p"
+                else -> "تلقائي"
+            }
+            return if (heightPx > 0 && fps > 0) "$base$fps" else base
+        }
+
+        fun formatFpsArabic(fps: Float): String {
+            if (fps <= 0f) return "غير محدد"
+            val roundedInt = kotlin.math.round(fps).toInt()
+            val formatted = if (kotlin.math.abs(fps - roundedInt) < 0.08f) {
+                roundedInt.toString()
+            } else {
+                String.format(java.util.Locale.US, "%.2f", fps).trimEnd('0').trimEnd('.')
+            }
+            return "$formatted إطار/ثانية ($formatted fps)"
+        }
+    }
 }
 
 enum class AudioDownloadQuality(
@@ -197,20 +258,38 @@ enum class VideoFrameRatePreference(
     AUTO(
         key = "auto",
         labelArabic = "تلقائي",
-        subtitleArabic = "يختار 30 أو 60 فريم تلقائياً حسب قدرة جهازك",
+        subtitleArabic = "يختار معدل الإطارات تلقائياً حسب قدرة جهازك (30 حتى 144 فريم)",
         maxFps = 0
-    ),
-    SMOOTH_60(
-        key = "fps_60",
-        labelArabic = "حتى 60 فريم",
-        subtitleArabic = "يفضّل 60fps عند توفرها لحركة أنعم على الأجهزة القوية",
-        maxFps = 60
     ),
     STABLE_30(
         key = "fps_30",
-        labelArabic = "ثابت 30 فريم",
+        labelArabic = "30 فريم",
         subtitleArabic = "ثبات أعلى ومنع تقطيع الفيديو على الأجهزة المتوسطة والضعيفة",
         maxFps = 30
+    ),
+    SMOOTH_60(
+        key = "fps_60",
+        labelArabic = "60 فريم",
+        subtitleArabic = "يفضّل حتى 60fps عند توفرها لحركة أنعم على الأجهزة القوية",
+        maxFps = 60
+    ),
+    SMOOTH_90(
+        key = "fps_90",
+        labelArabic = "90 فريم",
+        subtitleArabic = "يفضّل حتى 90fps لتجربة أكثر سلاسة على الشاشات الداعمة",
+        maxFps = 90
+    ),
+    SMOOTH_120(
+        key = "fps_120",
+        labelArabic = "120 فريم",
+        subtitleArabic = "يفضّل حتى 120fps لسلاسة فائقة على الأجهزة والشاشات القوية",
+        maxFps = 120
+    ),
+    ULTRA_144(
+        key = "fps_144",
+        labelArabic = "144 فريم",
+        subtitleArabic = "أعلى معدل إطارات ممكن حتى 144fps للأجهزة والشاشات الداعمة",
+        maxFps = 144
     );
 
     companion object {
@@ -492,6 +571,9 @@ data class AppSettings(
     val preferredQualityHeightPx: Int? = null, // null when AUTO or default enum height; exact locked px (144..1080) when fixed
     val defaultDownloadType: String = "ASK", // ASK, AUDIO_ONLY, FULL_VIDEO
     val downloadQuality: PreferredQuality = PreferredQuality.HIGH,
+    val shortsDownloadQuality: PreferredQuality = PreferredQuality.HIGH,
+    val shortsDownloadQualityHeightPx: Int = 0,
+    val shortsDownloadQualityRemembered: Boolean = false,
     val audioDownloadQuality: AudioDownloadQuality = AudioDownloadQuality.HIGH,
     val downloadStorageLocation: DownloadStorageLocation = DownloadStorageLocation.APP_ONLY,
     val customDownloadTreeUri: String = "",

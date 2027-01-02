@@ -4,9 +4,11 @@ import android.content.Intent
 import androidx.annotation.OptIn
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -159,7 +161,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-@OptIn(UnstableApi::class)
+@OptIn(UnstableApi::class, ExperimentalFoundationApi::class)
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ShortsScreen(
@@ -189,6 +191,11 @@ fun ShortsScreen(
     onOpenExternalUrl: (String) -> Unit = {},
     onPlayInInternalPlayer: (RahmaReel, Long) -> Unit = { _, _ -> },
     onDownloadReel: (RahmaReel) -> Unit = {},
+    shortsDownloadQuality: PreferredQuality = PreferredQuality.HIGH,
+    shortsDownloadQualityHeightPx: Int = 0,
+    shortsDownloadQualityRemembered: Boolean = false,
+    onDownloadReelWithQuality: (RahmaReel, PreferredQuality, Int?) -> Unit = { reel, _, _ -> onDownloadReel(reel) },
+    onUpdateShortsDownloadQuality: (PreferredQuality, Int, Boolean) -> Unit = { _, _, _ -> },
     initialAutoScrollEnabled: Boolean = false,
     onAutoScrollChange: (Boolean) -> Unit = {},
     initialRepeatSameVideoEnabled: Boolean = !initialAutoScrollEnabled,
@@ -293,15 +300,26 @@ fun ShortsScreen(
             }
     }
 
-    val preloadExoPlayer = remember(context) {
-        val mediaSourceFactory = AppCacheManager.buildMediaSourceFactory(context)
-        ExoPlayer.Builder(context, AppCacheManager.buildRenderersFactory(context))
-            .setMediaSourceFactory(mediaSourceFactory)
-            .setLoadControl(AppCacheManager.buildShortsPreloadLoadControl())
-            .build().apply {
-                volume = 0f
-                playWhenReady = false
-            }
+    var preloadExoPlayer by remember(context) { mutableStateOf<ExoPlayer?>(null) }
+
+    fun getOrCreatePreloadPlayer(): ExoPlayer? {
+        preloadExoPlayer?.let { return it }
+        val allowPreloadDecoder = !com.example.data.cache.DevicePerformanceProfile.isLiteModeActive &&
+            com.example.data.cache.DevicePerformanceProfile.effectiveTier(context) !=
+            com.example.data.cache.DevicePerformanceProfile.PerformanceTier.LOW_END
+        if (!allowPreloadDecoder) return null
+        return runCatching {
+            val mediaSourceFactory = AppCacheManager.buildMediaSourceFactory(context)
+            ExoPlayer.Builder(context, AppCacheManager.buildRenderersFactory(context))
+                .setMediaSourceFactory(mediaSourceFactory)
+                .setLoadControl(AppCacheManager.buildShortsPreloadLoadControl())
+                .build().apply {
+                    volume = 0f
+                    playWhenReady = false
+                }
+        }.getOrNull()?.also { created ->
+            preloadExoPlayer = created
+        }
     }
 
     LaunchedEffect(repeatSameVideoEnabled, autoScrollEnabled) {
@@ -672,11 +690,14 @@ fun ShortsScreen(
     }
 
     DisposableEffect(preloadExoPlayer) {
+        val activePreload = preloadExoPlayer
         onDispose {
-            runCatching {
-                preloadExoPlayer.stop()
-                preloadExoPlayer.clearMediaItems()
-                preloadExoPlayer.release()
+            activePreload?.let { p ->
+                runCatching {
+                    p.stop()
+                    p.clearMediaItems()
+                    p.release()
+                }
             }
         }
     }
@@ -786,6 +807,10 @@ fun ShortsScreen(
                     (pagerState.currentPage != targetIndex || pagerState.settledPage != targetIndex)
                 var activeCommentReel by remember { mutableStateOf<RahmaReel?>(null) }
                 var activeOptionsReel by remember { mutableStateOf<RahmaReel?>(null) }
+                var downloadQualityPickerReel by remember { mutableStateOf<RahmaReel?>(null) }
+                var currentShortsDlQuality by remember(shortsDownloadQuality) { mutableStateOf(shortsDownloadQuality) }
+                var currentShortsDlHeightPx by remember(shortsDownloadQualityHeightPx) { mutableIntStateOf(shortsDownloadQualityHeightPx) }
+                var currentShortsDlRemembered by remember(shortsDownloadQualityRemembered) { mutableStateOf(shortsDownloadQualityRemembered) }
                 var newCommentText by remember { mutableStateOf("") }
                 val bottomSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -879,8 +904,8 @@ fun ShortsScreen(
                     if (settledReel != null) {
                         // Reserve 100% internet bandwidth for the active Short until it starts playing
                         AppCacheManager.beginActivePlaybackBoost("shorts_active", maxDurationMs = 5_000L)
-                        preloadExoPlayer.stop()
-                        preloadExoPlayer.clearMediaItems()
+                        preloadExoPlayer?.stop()
+                        preloadExoPlayer?.clearMediaItems()
                     } else {
                         AppCacheManager.endActivePlaybackBoost("shorts_active")
                         reelExoPlayer.stop()
@@ -1008,8 +1033,8 @@ fun ShortsScreen(
                             AppCacheManager.isLocalMediaUri(r.resolvedStreamUrl) || AppCacheManager.isLocalMediaUri(r.sourceUrl)
                         }
                     if (nextTwoReels.isEmpty()) {
-                        preloadExoPlayer.stop()
-                        preloadExoPlayer.clearMediaItems()
+                        preloadExoPlayer?.stop()
+                        preloadExoPlayer?.clearMediaItems()
                         return@LaunchedEffect
                     }
 
@@ -1052,24 +1077,25 @@ fun ShortsScreen(
                         var effectiveStartMs = if (mostReplayedEnabled) {
                             computeMostReplayedSeekMs(target.peakPositionMs, target.durationMs)
                         } else 0L
-                        preloadExoPlayer.setMediaItem(mediaBuilder.build(), effectiveStartMs)
-                        preloadExoPlayer.playWhenReady = false
-                        preloadExoPlayer.prepare()
+                        val preloader = getOrCreatePreloadPlayer() ?: break
+                        preloader.setMediaItem(mediaBuilder.build(), effectiveStartMs)
+                        preloader.playWhenReady = false
+                        preloader.prepare()
 
                         var adjustedMiddleOnDuration = false
                         val startWaitAt = System.currentTimeMillis()
                         while (isActive && !AppCacheManager.isBoostCurrentlyActive()) {
-                            val state = preloadExoPlayer.playbackState
-                            val dur = preloadExoPlayer.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
+                            val state = preloader.playbackState
+                            val dur = preloader.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
                             if (mostReplayedEnabled && !adjustedMiddleOnDuration && state == Player.STATE_READY && dur > 0L) {
                                 adjustedMiddleOnDuration = true
                                 val computedMs = computeMostReplayedSeekMs(target.peakPositionMs, dur)
                                 if (computedMs > 0L && kotlin.math.abs(computedMs - effectiveStartMs) > 1_200L) {
                                     effectiveStartMs = computedMs
-                                    preloadExoPlayer.seekTo(computedMs)
+                                    preloader.seekTo(computedMs)
                                 }
                             }
-                            val bufferedAhead = preloadExoPlayer.bufferedPosition - effectiveStartMs
+                            val bufferedAhead = preloader.bufferedPosition - effectiveStartMs
                             val elapsed = System.currentTimeMillis() - startWaitAt
                             if ((state == Player.STATE_READY && bufferedAhead >= 2_200L) || elapsed >= 2_400L) {
                                 break
@@ -1077,8 +1103,8 @@ fun ShortsScreen(
                             delay(100)
                         }
                     }
-                    preloadExoPlayer.stop()
-                    preloadExoPlayer.clearMediaItems()
+                    preloadExoPlayer?.stop()
+                    preloadExoPlayer?.clearMediaItems()
                 }
 
                 // Video-first rule: fetch heatmap ONLY after the Short starts playing (or when Most Replayed is explicitly enabled and ready)
@@ -2285,6 +2311,7 @@ fun ShortsScreen(
                                         )
                                     }
 
+
                                     // 3-Dots Options Button (contains Play, Download, Most Listened, Repeat, Auto-Scroll)
                                     Box(
                                         contentAlignment = Alignment.Center,
@@ -2593,28 +2620,64 @@ fun ShortsScreen(
                                         .fillMaxWidth()
                                         .defaultMinSize(minHeight = 52.dp)
                                         .clip(RoundedCornerShape(12.dp))
-                                        .clickable {
-                                            controlsInteractionTick++
-                                            activeOptionsReel = null
-                                            onDownloadReel(optReel)
-                                        }
+                                        .combinedClickable(
+                                            onClick = {
+                                                controlsInteractionTick++
+                                                activeOptionsReel = null
+                                                if (currentShortsDlRemembered) {
+                                                    val lockedH = currentShortsDlHeightPx.takeIf { it >= 144 }
+                                                        ?: currentShortsDlQuality.maxHeightPx.takeIf { currentShortsDlQuality != PreferredQuality.AUTO }
+                                                    onDownloadReelWithQuality(optReel, currentShortsDlQuality, lockedH)
+                                                } else {
+                                                    downloadQualityPickerReel = optReel
+                                                }
+                                            },
+                                            onLongClick = {
+                                                controlsInteractionTick++
+                                                activeOptionsReel = null
+                                                downloadQualityPickerReel = optReel
+                                            }
+                                        )
                                         .padding(horizontal = 10.dp, vertical = 10.dp)
                                         .testTag("shorts_option_download_${optReel.id}"),
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Download,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Text(
-                                        text = "تنزيل",
-                                        color = Color.White,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Default.Download,
+                                            contentDescription = null,
+                                            tint = if (currentShortsDlRemembered) SkyBlueLight else Color.White,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column {
+                                            Text(
+                                                text = "تنزيل",
+                                                color = Color.White,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            Text(
+                                                text = if (currentShortsDlRemembered) {
+                                                    "مباشرة • اضغط مطولاً لتغيير الجودة"
+                                                } else {
+                                                    "اضغط لاختيار جودة التنزيل"
+                                                },
+                                                color = Color.White.copy(alpha = 0.62f),
+                                                fontSize = 10.5.sp
+                                            )
+                                        }
+                                    }
+                                    if (currentShortsDlRemembered) {
+                                        val savedH = currentShortsDlHeightPx.takeIf { it >= 144 } ?: currentShortsDlQuality.maxHeightPx
+                                        Text(
+                                            text = MediaStreamResolver.formatShortQualityBadge(savedH),
+                                            color = SkyBlueLight,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                 }
                             }
 
@@ -2870,6 +2933,239 @@ fun ShortsScreen(
                     }
                 }
 
+                // Dedicated Shorts Download Quality Picker (independent from Video Player quality, with one-tap "تذكّر ذلك")
+                downloadQualityPickerReel?.let { dlReel ->
+                    var rememberSelection by remember(dlReel.id, currentShortsDlRemembered) {
+                        mutableStateOf(currentShortsDlRemembered)
+                    }
+                    var availableDownloadTiers by remember(dlReel.id) {
+                        mutableStateOf<List<com.example.data.remote.AvailableDownloadQuality>>(emptyList())
+                    }
+                    var isLoadingDlTiers by remember(dlReel.id) {
+                        mutableStateOf(dlReel.youtubeVideoId.isNotBlank() || dlReel.sourceUrl.isNotBlank())
+                    }
+                    LaunchedEffect(dlReel.id) {
+                        if (dlReel.youtubeVideoId.isNotBlank() || dlReel.sourceUrl.isNotBlank()) {
+                            isLoadingDlTiers = true
+                            val probed = runCatching {
+                                MediaStreamResolver.fetchAvailableDownloadQualities(
+                                    sourceUrl = dlReel.sourceUrl,
+                                    videoIdHint = dlReel.youtubeVideoId
+                                )
+                            }.getOrDefault(emptyList())
+                            availableDownloadTiers = probed
+                            isLoadingDlTiers = false
+                        }
+                    }
+                    val displayTiers = remember(availableDownloadTiers) {
+                        if (availableDownloadTiers.isNotEmpty()) {
+                            availableDownloadTiers
+                        } else {
+                            PreferredQuality.downloadTiersDescending.map { q ->
+                                com.example.data.remote.AvailableDownloadQuality(
+                                    heightPx = q.maxHeightPx,
+                                    maxFps = 0,
+                                    quality = q
+                                )
+                            }
+                        }
+                    }
+                    val activeSelectedH = currentShortsDlHeightPx.takeIf { it >= 144 } ?: currentShortsDlQuality.maxHeightPx
+
+                    ModalBottomSheet(
+                        onDismissRequest = { downloadQualityPickerReel = null },
+                        sheetState = bottomSheetState,
+                        containerColor = YouTubeSurface,
+                        dragHandle = {
+                            Box(
+                                modifier = Modifier
+                                    .padding(vertical = 8.dp)
+                                    .size(36.dp, 4.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(Color.Gray)
+                            )
+                        }
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                                .navigationBarsPadding()
+                                .verticalScroll(rememberScrollState())
+                                .testTag("shorts_download_quality_sheet"),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "جودة تنزيل الشورتز",
+                                        color = Color.White,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                    Text(
+                                        text = "مستقلة عن جودة مشغل الفيديو • أعلى إطارات متاحة تلقائياً",
+                                        color = Color.White.copy(alpha = 0.65f),
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                if (isLoadingDlTiers) {
+                                    CircularProgressIndicator(
+                                        color = SkyBlueLight,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+
+                            // One-tap "تذكّر ذلك" button (saves immediately and applies on tap)
+                            Surface(
+                                onClick = {
+                                    val nextRemember = !rememberSelection
+                                    rememberSelection = nextRemember
+                                    currentShortsDlRemembered = nextRemember
+                                    onUpdateShortsDownloadQuality(
+                                        currentShortsDlQuality,
+                                        currentShortsDlHeightPx,
+                                        nextRemember
+                                    )
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (rememberSelection) SkyBlue.copy(alpha = 0.22f) else Color(0xFF222222),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (rememberSelection) SkyBlueLight else Color.White.copy(alpha = 0.20f)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("shorts_download_remember_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "تذكّر ذلك",
+                                            color = if (rememberSelection) SkyBlueLight else Color.White,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                        Text(
+                                            text = if (rememberSelection) {
+                                                "مفعّل — الضغط على زر التنزيل ينزّل مباشرة بهذه الجودة"
+                                            } else {
+                                                "اضغط لتنزيل الشورتز مباشرة بنفس الجودة في المرات القادمة"
+                                            },
+                                            color = Color.White.copy(alpha = 0.68f),
+                                            fontSize = 10.5.sp
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .clip(CircleShape)
+                                            .background(if (rememberSelection) SkyBlueLight else Color.Transparent)
+                                            .border(
+                                                1.5.dp,
+                                                if (rememberSelection) SkyBlueLight else Color.White.copy(alpha = 0.45f),
+                                                CircleShape
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (rememberSelection) {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = "مفعّل",
+                                                tint = Color.Black,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(color = Color(0xFF333333))
+
+                            displayTiers.forEach { tier ->
+                                val isSelected = tier.heightPx == activeSelectedH
+                                val tierLabel = MediaStreamResolver.formatQualityHeightLabel(tier.heightPx)
+                                Surface(
+                                    onClick = {
+                                        currentShortsDlQuality = tier.quality
+                                        currentShortsDlHeightPx = tier.heightPx
+                                        currentShortsDlRemembered = rememberSelection
+                                        onUpdateShortsDownloadQuality(
+                                            tier.quality,
+                                            tier.heightPx,
+                                            rememberSelection
+                                        )
+                                        downloadQualityPickerReel = null
+                                        onDownloadReelWithQuality(dlReel, tier.quality, tier.heightPx)
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isSelected) SkyBlue.copy(alpha = 0.20f) else Color(0xFF1A1A1A),
+                                    border = BorderStroke(
+                                        if (isSelected) 1.2.dp else 0.7.dp,
+                                        if (isSelected) SkyBlueLight else Color.White.copy(alpha = 0.12f)
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("shorts_download_quality_${tier.heightPx}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = tierLabel,
+                                            color = if (isSelected) SkyBlueLight else Color.White,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium
+                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = if (isSelected) SkyBlueLight.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.10f)
+                                            ) {
+                                                Text(
+                                                    text = tier.displayBadge,
+                                                    color = if (isSelected) SkyBlueLight else Color.White.copy(alpha = 0.85f),
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                            Icon(
+                                                imageVector = Icons.Default.Download,
+                                                contentDescription = null,
+                                                tint = if (isSelected) SkyBlueLight else Color.White.copy(alpha = 0.7f),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                        }
+                    }
+                }
+
                 if (showReelQualityDialog) {
                     val realReelHeights = reelAvailableQualityHeights.filter { it >= 144 }.distinct().sortedDescending()
                     val isAutoShort = reelSelectedHeightPx == null && reelQuality == PreferredQuality.AUTO && realReelHeights.size > 1
@@ -2962,8 +3258,8 @@ fun ShortsScreen(
                                     !MediaStreamResolver.isStreamUrlExpired(candidateResolved.streamUrl)
                                 val firstMatched = firstValid && (
                                     effectiveShortTargetH == null ||
-                                        candidateResolved!!.actualHeightPx == effectiveShortTargetH ||
-                                        MediaStreamResolver.isHlsStreamUrl(candidateResolved.streamUrl.orEmpty())
+                                        candidateResolved?.actualHeightPx == effectiveShortTargetH ||
+                                        MediaStreamResolver.isHlsStreamUrl(candidateResolved?.streamUrl.orEmpty())
                                     )
                                 if (!firstMatched) {
                                     val fresh = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {

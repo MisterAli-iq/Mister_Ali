@@ -136,6 +136,7 @@ fun AddonsStoreScreen(
     val accentColor = customTheme.artistAccent
 
     val storeAddons = remember { AppAddonId.storeEntries }
+    val launchableAddons = remember(storeAddons) { storeAddons.filterNot { it.isComingSoon } }
     var isGridView by remember { mutableStateOf(false) }
     var settingsModalMode by remember { mutableStateOf(AddonsSettingsModalMode.NONE) }
     // Every add-on is COLLAPSED by default in BOTH List View and Grid View
@@ -145,8 +146,8 @@ fun AddonsStoreScreen(
         onRefreshStorageMetrics()
     }
 
-    val activeCount = storeAddons.count { addonStates[it]?.isActive == true }
-    val totalInstalledDiskBytes = storeAddons.sumOf { addon ->
+    val activeCount = launchableAddons.count { addonStates[it]?.isActive == true }
+    val totalInstalledDiskBytes = launchableAddons.sumOf { addon ->
         val st = addonStates[addon]
         if (st?.isInstalled == true) st.actualDiskBytes else 0L
     }
@@ -192,7 +193,7 @@ fun AddonsStoreScreen(
                     )
                     Text(
                         text = buildString {
-                            append("$activeCount/${storeAddons.size} مفعّلة")
+                            append("$activeCount/${launchableAddons.size} مفعّلة")
                             if (totalInstalledDiskBytes > 0L) {
                                 append(" • ")
                                 append(LocalMediaScanner.formatFileSize(totalInstalledDiskBytes))
@@ -277,12 +278,18 @@ fun AddonsStoreScreen(
                         isCompactGrid = false,
                         vaultItemsCount = if (addon == AppAddonId.PRIVATE_VAULT) vaultItemsCount else 0,
                         vaultOpenMethod = vaultOpenMethod,
-                        onToggleExpand = { expandedAddonMap[addon.key] = !isExpanded },
+                        onToggleExpand = {
+                            if (addon.isComingSoon) {
+                                onShortcutFeedback("ميزة «${addon.shortTitleArabic}» قريباً وغير متاحة حالياً")
+                            } else {
+                                expandedAddonMap[addon.key] = !isExpanded
+                            }
+                        },
                         onSelectVaultOpenMethod = onSelectVaultOpenMethod,
-                        onInstall = { onInstallAddon(addon) },
-                        onToggle = { enabled -> onToggleAddon(addon, enabled) },
-                        onUninstall = { onUninstallAddon(addon) },
-                        onLaunch = { onLaunchAddon(addon) }
+                        onInstall = { if (!addon.isComingSoon) onInstallAddon(addon) },
+                        onToggle = { enabled -> if (!addon.isComingSoon) onToggleAddon(addon, enabled) },
+                        onUninstall = { if (!addon.isComingSoon) onUninstallAddon(addon) },
+                        onLaunch = { if (!addon.isComingSoon) onLaunchAddon(addon) }
                     )
                 }
             }
@@ -316,12 +323,18 @@ fun AddonsStoreScreen(
                                 isCompactGrid = true,
                                 vaultItemsCount = if (addon == AppAddonId.PRIVATE_VAULT) vaultItemsCount else 0,
                                 vaultOpenMethod = vaultOpenMethod,
-                                onToggleExpand = { expandedAddonMap[addon.key] = !isExpanded },
+                                onToggleExpand = {
+                                    if (addon.isComingSoon) {
+                                        onShortcutFeedback("ميزة «${addon.shortTitleArabic}» قريباً وغير متاحة حالياً")
+                                    } else {
+                                        expandedAddonMap[addon.key] = !isExpanded
+                                    }
+                                },
                                 onSelectVaultOpenMethod = onSelectVaultOpenMethod,
-                                onInstall = { onInstallAddon(addon) },
-                                onToggle = { enabled -> onToggleAddon(addon, enabled) },
-                                onUninstall = { onUninstallAddon(addon) },
-                                onLaunch = { onLaunchAddon(addon) },
+                                onInstall = { if (!addon.isComingSoon) onInstallAddon(addon) },
+                                onToggle = { enabled -> if (!addon.isComingSoon) onToggleAddon(addon, enabled) },
+                                onUninstall = { if (!addon.isComingSoon) onUninstallAddon(addon) },
+                                onLaunch = { if (!addon.isComingSoon) onLaunchAddon(addon) },
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -519,7 +532,7 @@ fun AddonsStoreScreen(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            storeAddons.forEach { addon ->
+                            launchableAddons.forEach { addon ->
                                 Surface(
                                     shape = RoundedCornerShape(14.dp),
                                     color = customTheme.surfaceVariant.copy(alpha = 0.65f),
@@ -618,7 +631,9 @@ private fun CollapsibleAddonCard(
         Brush.linearGradient(listOf(addon.accentStartColor, addon.accentEndColor))
     }
 
+    val isComingSoon = addon.isComingSoon
     val (statusText, statusColor) = when {
+        isComingSoon -> "قريباً" to Color(0xFFF59E0B)
         installProgress != null -> "${installProgress.percent}%" to addon.accentStartColor
         state.isActive -> "مفعّلة" to Color(0xFF10B981)
         state.isInstalled -> "متوقفة" to Color(0xFFF59E0B)
@@ -695,7 +710,7 @@ private fun CollapsibleAddonCard(
                                 .background(statusColor)
                         )
                         Text(
-                            text = "$statusText • $realSizeText",
+                            text = if (isComingSoon) statusText else "$statusText • $realSizeText",
                             color = statusColor,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
@@ -703,12 +718,14 @@ private fun CollapsibleAddonCard(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.testTag("addon_status_${addon.key}")
                         )
-                        Icon(
-                            imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                            contentDescription = if (isExpanded) "طي" else "توسيع",
-                            tint = customTheme.textSecondary,
-                            modifier = Modifier.size(16.dp)
-                        )
+                        if (!isComingSoon) {
+                            Icon(
+                                imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = if (isExpanded) "طي" else "توسيع",
+                                tint = customTheme.textSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
             } else {
@@ -764,27 +781,46 @@ private fun CollapsibleAddonCard(
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.testTag("addon_status_${addon.key}")
                             )
-                            Text(
-                                text = "• v${addon.version} • $realSizeText",
-                                color = customTheme.textSecondary,
-                                fontSize = 10.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            if (!isComingSoon) {
+                                Text(
+                                    text = "• v${addon.version} • $realSizeText",
+                                    color = customTheme.textSecondary,
+                                    fontSize = 10.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
 
-                    Icon(
-                        imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = if (isExpanded) "طي الإضافة" else "عرض تفاصيل الإضافة",
-                        tint = customTheme.textSecondary,
-                        modifier = Modifier.size(22.dp)
-                    )
+                    if (isComingSoon) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0xFFF59E0B).copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.55f)),
+                            modifier = Modifier.testTag("addon_coming_soon_badge_${addon.key}")
+                        ) {
+                            Text(
+                                text = "قريباً",
+                                color = Color(0xFFF59E0B),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    } else {
+                        Icon(
+                            imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (isExpanded) "طي الإضافة" else "عرض تفاصيل الإضافة",
+                            tint = customTheme.textSecondary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
             }
 
-            // EXPANDED DETAILS BODY (Strictly collapsed until user taps the card)
-            AnimatedVisibility(visible = isExpanded) {
+            // EXPANDED DETAILS BODY (Strictly collapsed until user taps the card; never expands coming-soon add-ons)
+            AnimatedVisibility(visible = isExpanded && !isComingSoon) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()

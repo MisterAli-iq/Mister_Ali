@@ -195,7 +195,7 @@ enum class TopBarActionId(
 
         val builtInCatalog: List<TopBarActionId> = entries.filter { !it.isAddonSection }
 
-        val addonCatalog: List<TopBarActionId> = entries.filter { it.isAddonSection }
+        val addonCatalog: List<TopBarActionId> = entries.filter { it.isAddonSection && it.addonId?.isComingSoon != true }
 
         fun fromKey(key: String?): TopBarActionId? =
             entries.firstOrNull { it.key == key }
@@ -218,6 +218,7 @@ object TopBarActionPreferences {
         if (raw.isBlank()) return emptyList()
         return raw.split(",")
             .mapNotNull { TopBarActionId.fromKey(it.trim()) }
+            .filterNot { it.addonId?.isComingSoon == true }
             .distinct()
     }
 

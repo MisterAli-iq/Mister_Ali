@@ -1004,10 +1004,11 @@ internal fun SharedPlaylistReceiverDialogScreen(
                     var token: String? = snapshotRemainingToken
                     var extraPages = 0
                     while (!token.isNullOrBlank() && extraPages < 15) {
+                        val currentToken = token ?: break
                         extraPages++
                         val nextPage = runCatching {
                             OfficialChannelFeedService.fetchPlaylistContinuation(
-                                continuationToken = token!!,
+                                continuationToken = currentToken,
                                 playlistId = playlistId
                             )
                         }.getOrNull() ?: break

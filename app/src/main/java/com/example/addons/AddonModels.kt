@@ -28,7 +28,8 @@ enum class AppAddonId(
     val accentEndHex: Long,
     val featuresArabic: List<String>,
     val isExclusivePro: Boolean = false,
-    val mergedIntoKey: String? = null
+    val mergedIntoKey: String? = null,
+    val isComingSoon: Boolean = false
 ) {
     AUDIO_STUDIO(
         key = "audio_studio",
@@ -48,7 +49,8 @@ enum class AppAddonId(
             "حفظ مباشر في مكتبة الصوت والتنزيلات",
             "معاينة فورية لشكل الموجة الصوتية"
         ),
-        mergedIntoKey = "pro_montage_studio"
+        mergedIntoKey = "pro_montage_studio",
+        isComingSoon = true
     ),
     AUDIO_EQUALIZER(
         key = "audio_equalizer",
@@ -87,7 +89,8 @@ enum class AppAddonId(
             "تصدير وحفظ تلقائي في التنزيلات",
             "مناسب للمشاركة السريعة والحالات"
         ),
-        mergedIntoKey = "pro_montage_studio"
+        mergedIntoKey = "pro_montage_studio",
+        isComingSoon = true
     ),
     PRIVATE_VAULT(
         key = "private_vault",
@@ -126,7 +129,8 @@ enum class AppAddonId(
             "استوديو الصوت وتحويل أي فيديو إلى MP3 / M4A مع قص المقاطع الصوتية بدقة",
             "يعمل في عملية مستقلة ومعزولة تماماً عن المشغّل والتطبيق"
         ),
-        isExclusivePro = true
+        isExclusivePro = true,
+        isComingSoon = true
     ),
     SMART_STORAGE_CLEANER(
         key = "smart_storage_cleaner",
@@ -163,6 +167,9 @@ enum class AppAddonId(
     companion object {
         val storeEntries: List<AppAddonId>
             get() = entries.filter { it.isShownInStore }
+
+        val availableStoreEntries: List<AppAddonId>
+            get() = storeEntries.filterNot { it.isComingSoon }
 
         fun fromKey(key: String?): AppAddonId? = entries.firstOrNull { it.key == key }
     }

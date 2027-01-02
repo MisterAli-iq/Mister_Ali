@@ -591,22 +591,41 @@ object LocalMediaScanner {
                 cacheResolvedDuration(fallbackClean, durationMs)
             }
 
-            val rawWidthPx = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+            var rawWidthPx = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
                 ?.toIntOrNull()
                 ?.coerceAtLeast(0) ?: 0
-            val rawHeightPx = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+            var rawHeightPx = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
                 ?.toIntOrNull()
                 ?.coerceAtLeast(0) ?: 0
-            val rotationDeg = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+            var rotationDeg = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
                 ?.toIntOrNull() ?: 0
-            val (widthPx, heightPx) = resolveDisplayDimensions(rawWidthPx, rawHeightPx, rotationDeg)
-            val frameRate = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            var frameRate = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)
                     ?.toFloatOrNull()
-                    ?.coerceAtLeast(0f) ?: 0f
+                    ?.takeIf { it > 0f && it <= 240f } ?: 0f
             } else {
                 0f
             }
+            if (frameRate <= 0f && durationMs > 0L && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val frameCount = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)
+                    ?.toLongOrNull() ?: 0L
+                if (frameCount > 0L) {
+                    val computed = (frameCount.toDouble() / (durationMs.toDouble() / 1000.0)).toFloat()
+                    if (computed in 1f..240f) {
+                        frameRate = snapStandardFrameRate(computed)
+                    }
+                }
+            }
+            if (rawWidthPx <= 0 || rawHeightPx <= 0 || frameRate <= 0f) {
+                val extracted = extractVideoTrackInfoWithMediaExtractor(context, resolvedUri, fallbackClean)
+                if (extracted != null) {
+                    if (rawWidthPx <= 0 && extracted.widthPx > 0) rawWidthPx = extracted.widthPx
+                    if (rawHeightPx <= 0 && extracted.heightPx > 0) rawHeightPx = extracted.heightPx
+                    if (rotationDeg == 0 && extracted.rotationDeg != 0) rotationDeg = extracted.rotationDeg
+                    if (frameRate <= 0f && extracted.frameRateFps > 0f) frameRate = extracted.frameRateFps
+                }
+            }
+            val (widthPx, heightPx) = resolveDisplayDimensions(rawWidthPx, rawHeightPx, rotationDeg)
 
             ExtractedMediaMetadata(
                 publisherName = rawAuthor,
@@ -625,6 +644,132 @@ object LocalMediaScanner {
             ExtractedMediaMetadata(durationMs = extractorMs)
         } finally {
             runCatching { retriever.release() }
+        }
+    }
+
+    private data class ExtractorVideoTrackInfo(
+        val widthPx: Int = 0,
+        val heightPx: Int = 0,
+        val rotationDeg: Int = 0,
+        val frameRateFps: Float = 0f
+    )
+
+    internal fun snapStandardFrameRate(rawFps: Float): Float {
+        if (rawFps <= 0f) return 0f
+        val standards = floatArrayOf(23.976f, 24f, 25f, 29.97f, 30f, 48f, 50f, 59.94f, 60f, 90f, 120f)
+        val closest = standards.minByOrNull { kotlin.math.abs(rawFps - it) }
+        if (closest != null && kotlin.math.abs(rawFps - closest) <= (closest * 0.03f)) {
+            return closest
+        }
+        return kotlin.math.round(rawFps * 100f) / 100f
+    }
+
+    internal fun estimateFrameRateFromPtsSamplesUs(timestampsUs: List<Long>): Float {
+        if (timestampsUs.size < 3) return 0f
+        val sorted = timestampsUs.filter { it >= 0L }.sorted()
+        if (sorted.size < 3) return 0f
+        val deltas = ArrayList<Long>(sorted.size - 1)
+        for (i in 1 until sorted.size) {
+            val d = sorted[i] - sorted[i - 1]
+            if (d in 4_000L..125_000L) { // 8fps .. 250fps
+                deltas.add(d)
+            }
+        }
+        if (deltas.isEmpty()) return 0f
+        deltas.sort()
+        val medianDeltaUs = deltas[deltas.size / 2]
+        if (medianDeltaUs <= 0L) return 0f
+        val rawFps = (1_000_000.0 / medianDeltaUs.toDouble()).toFloat()
+        if (rawFps !in 1f..240f) return 0f
+        return snapStandardFrameRate(rawFps)
+    }
+
+    private fun extractVideoTrackInfoWithMediaExtractor(
+        context: Context,
+        uriString: String,
+        fallbackFilePath: String = ""
+    ): ExtractorVideoTrackInfo? {
+        val extractor = android.media.MediaExtractor()
+        return try {
+            var sourceSet = false
+            val resolvedUri = resolvePlayableLocalUri(context, uriString, fallbackFilePath) ?: uriString
+            if (resolvedUri.startsWith("/")) {
+                val f = File(resolvedUri)
+                if (f.exists() && f.canRead()) {
+                    sourceSet = runCatching { extractor.setDataSource(resolvedUri); true }.getOrDefault(false)
+                }
+            } else if (resolvedUri.startsWith("file://", ignoreCase = true)) {
+                val path = runCatching { Uri.parse(resolvedUri).path }.getOrNull()
+                if (!path.isNullOrBlank()) {
+                    sourceSet = runCatching { extractor.setDataSource(path); true }.getOrDefault(false)
+                }
+            } else if (resolvedUri.startsWith("content://", ignoreCase = true)) {
+                val parsed = Uri.parse(resolvedUri)
+                sourceSet = runCatching { extractor.setDataSource(context, parsed, null); true }.getOrDefault(false)
+                if (!sourceSet) {
+                    sourceSet = runCatching {
+                        context.contentResolver.openFileDescriptor(parsed, "r")?.use { pfd ->
+                            extractor.setDataSource(pfd.fileDescriptor)
+                            true
+                        } ?: false
+                    }.getOrDefault(false)
+                }
+            }
+            if (!sourceSet && fallbackFilePath.isNotBlank()) {
+                val path = fallbackFilePath.removePrefix("file://")
+                if (path.startsWith("/") && File(path).exists()) {
+                    sourceSet = runCatching { extractor.setDataSource(path); true }.getOrDefault(false)
+                }
+            }
+            if (!sourceSet) return null
+
+            for (i in 0 until extractor.trackCount) {
+                val fmt = runCatching { extractor.getTrackFormat(i) }.getOrNull() ?: continue
+                val mime = fmt.getString(android.media.MediaFormat.KEY_MIME).orEmpty()
+                if (!mime.startsWith("video/", ignoreCase = true)) continue
+
+                val widthPx = if (fmt.containsKey(android.media.MediaFormat.KEY_WIDTH)) {
+                    runCatching { fmt.getInteger(android.media.MediaFormat.KEY_WIDTH) }.getOrDefault(0).coerceAtLeast(0)
+                } else 0
+                val heightPx = if (fmt.containsKey(android.media.MediaFormat.KEY_HEIGHT)) {
+                    runCatching { fmt.getInteger(android.media.MediaFormat.KEY_HEIGHT) }.getOrDefault(0).coerceAtLeast(0)
+                } else 0
+                val rotationDeg = if (fmt.containsKey(android.media.MediaFormat.KEY_ROTATION)) {
+                    runCatching { fmt.getInteger(android.media.MediaFormat.KEY_ROTATION) }.getOrDefault(0)
+                } else 0
+                var fps = if (fmt.containsKey(android.media.MediaFormat.KEY_FRAME_RATE)) {
+                    runCatching { fmt.getFloat(android.media.MediaFormat.KEY_FRAME_RATE) }
+                        .getOrElse {
+                            runCatching { fmt.getInteger(android.media.MediaFormat.KEY_FRAME_RATE).toFloat() }.getOrDefault(0f)
+                        }
+                        .takeIf { it in 1f..240f } ?: 0f
+                } else 0f
+
+                if (fps <= 0f) {
+                    extractor.selectTrack(i)
+                    val ptsList = ArrayList<Long>(120)
+                    var count = 0
+                    while (count < 120) {
+                        val pts = extractor.sampleTime
+                        if (pts < 0L) break
+                        ptsList.add(pts)
+                        if (!extractor.advance()) break
+                        count++
+                    }
+                    fps = estimateFrameRateFromPtsSamplesUs(ptsList)
+                }
+                return ExtractorVideoTrackInfo(
+                    widthPx = widthPx,
+                    heightPx = heightPx,
+                    rotationDeg = rotationDeg,
+                    frameRateFps = fps
+                )
+            }
+            null
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { extractor.release() }
         }
     }
 

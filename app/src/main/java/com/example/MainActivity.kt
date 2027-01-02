@@ -27,8 +27,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -97,6 +99,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -253,13 +256,13 @@ class MainActivity : ComponentActivity() {
                     }
             }
 
-            // Apply high display refresh rate (90Hz/120Hz) for ultra-smooth scrolling & animations
+            // Apply high display refresh rate (90/120/144Hz) for ultra-smooth scrolling & animations
             LaunchedEffect(viewModel) {
                 viewModel.uiState
-                    .map { it.settings.highRefreshRateUiEnabled }
+                    .map { it.settings.highRefreshRateUiEnabled to it.settings.videoFrameRatePreference }
                     .distinctUntilChanged()
-                    .collect { enabled ->
-                        applyPreferredDisplayRefreshRate(enabled)
+                    .collect { (enabled, fpsPref) ->
+                        applyPreferredDisplayRefreshRate(enabled, fpsPref.maxFps)
                     }
             }
 
@@ -331,7 +334,7 @@ class MainActivity : ComponentActivity() {
         runCatching { setPictureInPictureParams(params) }
     }
 
-    private fun applyPreferredDisplayRefreshRate(enabled: Boolean) {
+    private fun applyPreferredDisplayRefreshRate(enabled: Boolean, targetFps: Int = 0) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
         runCatching {
             val w = window ?: return
@@ -344,13 +347,19 @@ class MainActivity : ComponentActivity() {
                 val currentMode = display?.mode
                 val modes = display?.supportedModes
                 if (currentMode != null && modes != null && modes.isNotEmpty()) {
-                    modes
-                        .filter {
-                            it.physicalWidth == currentMode.physicalWidth &&
-                                it.physicalHeight == currentMode.physicalHeight
-                        }
-                        .maxByOrNull { it.refreshRate }
-                        ?.modeId ?: 0
+                    val sameResModes = modes.filter {
+                        it.physicalWidth == currentMode.physicalWidth &&
+                            it.physicalHeight == currentMode.physicalHeight
+                    }
+                    val chosen = if (targetFps > 0) {
+                        sameResModes
+                            .filter { it.refreshRate >= targetFps - 2f }
+                            .minByOrNull { it.refreshRate }
+                            ?: sameResModes.maxByOrNull { it.refreshRate }
+                    } else {
+                        sameResModes.maxByOrNull { it.refreshRate }
+                    }
+                    chosen?.modeId ?: 0
                 } else {
                     0
                 }
@@ -507,7 +516,11 @@ class MainActivity : ComponentActivity() {
             if (intent?.action == MontageBitmapAndExportEngine.ACTION_OPEN_MONTAGE_STUDIO) {
                 intent.action = null
             }
-            AddonLauncher.launchMontageStudio(this)
+            if (com.example.addons.AppAddonId.PRO_MONTAGE_STUDIO.isComingSoon) {
+                viewModel.showSnackbar("ميزة استوديو المونتاج والتصميم قريباً وغير متاحة حالياً")
+            } else {
+                AddonLauncher.launchMontageStudio(this)
+            }
         }
         val shortcutAddonKey = intent?.getStringExtra(AddonLauncher.EXTRA_SHORTCUT_ADDON_KEY)
         if (!shortcutAddonKey.isNullOrBlank()) {
@@ -516,7 +529,11 @@ class MainActivity : ComponentActivity() {
                 intent.action = null
             }
             com.example.addons.AppAddonId.fromKey(shortcutAddonKey)?.let { targetAddon ->
-                AddonLauncher.launchAddon(this, targetAddon)
+                if (targetAddon.isComingSoon) {
+                    viewModel.showSnackbar("ميزة «${targetAddon.shortTitleArabic}» قريباً وغير متاحة حالياً")
+                } else {
+                    AddonLauncher.launchAddon(this, targetAddon)
+                }
             }
         }
         val playUrl = intent?.getStringExtra(ShareReceiverActivity.EXTRA_PLAY_YOUTUBE_URL)
@@ -644,7 +661,7 @@ fun RahmaRiadApp(
         }
     }
     val activeAddons = remember(uiState.addonStates) {
-        uiState.addonStates.filterValues { it.isActive }.keys
+        uiState.addonStates.filter { (id, st) -> st.isActive && !id.isComingSoon }.keys
     }
     val bluetoothPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -779,6 +796,7 @@ fun RahmaRiadApp(
 
     LaunchedEffect(uiState.tabRefreshSignal) {
         val sig = uiState.tabRefreshSignal ?: return@LaunchedEffect
+        com.example.ui.components.MisterLoaderReplayController.triggerReplay()
         smoothScrollChrome.restoreAllSmoothly()
         when (sig.first) {
             ScreenTab.HOME -> {
@@ -812,6 +830,7 @@ fun RahmaRiadApp(
     val playerExpandProgress = remember { Animatable(if (playerState.isExpanded) 1f else 0f) }
     var interactiveDragProgress by remember { mutableFloatStateOf(-1f) }
     var isInteractivePlayerDrag by remember { mutableStateOf(false) }
+    var lastPlayerDragDeltaY by remember { mutableFloatStateOf(0f) }
     val readExpandFraction: () -> Float = {
         (if (interactiveDragProgress >= 0f) interactiveDragProgress else playerExpandProgress.value)
             .coerceIn(0f, 1f)
@@ -847,9 +866,9 @@ fun RahmaRiadApp(
             if (!isInteractivePlayerDrag) {
                 playerExpandProgress.animateTo(
                     targetValue = if (playerState.isExpanded) 1f else 0f,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = 1800f
+                    animationSpec = tween(
+                        durationMillis = 480,
+                        easing = FastOutSlowInEasing
                     )
                 )
             }
@@ -996,14 +1015,21 @@ fun RahmaRiadApp(
                                 onDragExpandDelta = { deltaY ->
                                     if (!isInteractivePlayerDrag) {
                                         isInteractivePlayerDrag = true
+                                        lastPlayerDragDeltaY = 0f
                                         AppCacheManager.cancelAllBackgroundPrefetches()
                                     }
+                                    if (deltaY != 0f) lastPlayerDragDeltaY = deltaY
                                     val base = if (interactiveDragProgress >= 0f) interactiveDragProgress else playerExpandProgress.value
                                     interactiveDragProgress = (base - (deltaY / dockTravelPx)).coerceIn(0f, 1f)
                                 },
                                 onDragExpandEnd = { shouldExpand ->
                                     val releaseP = readExpandFraction()
-                                    val expandNow = shouldExpand || releaseP >= 0.16f
+                                    val expandNow = when {
+                                        lastPlayerDragDeltaY > 4f -> false
+                                        lastPlayerDragDeltaY < -4f -> true
+                                        else -> shouldExpand || releaseP >= 0.22f
+                                    }
+                                    lastPlayerDragDeltaY = 0f
                                     playerExpandScope.launch {
                                         playerExpandProgress.snapTo(releaseP)
                                         interactiveDragProgress = -1f
@@ -1014,9 +1040,9 @@ fun RahmaRiadApp(
                                         }
                                         playerExpandProgress.animateTo(
                                             targetValue = if (expandNow) 1f else 0f,
-                                            animationSpec = spring(
-                                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                                stiffness = 1800f
+                                            animationSpec = tween(
+                                                durationMillis = 480,
+                                                easing = FastOutSlowInEasing
                                             )
                                         )
                                     }
@@ -1370,6 +1396,11 @@ fun RahmaRiadApp(
                                 )
                             },
                             onDownloadReel = viewModel::promptDownloadReel,
+                            shortsDownloadQuality = uiState.settings.shortsDownloadQuality,
+                            shortsDownloadQualityHeightPx = uiState.settings.shortsDownloadQualityHeightPx,
+                            shortsDownloadQualityRemembered = uiState.settings.shortsDownloadQualityRemembered,
+                            onDownloadReelWithQuality = viewModel::downloadReelWithQuality,
+                            onUpdateShortsDownloadQuality = viewModel::updateShortsDownloadQuality,
                             initialAutoScrollEnabled = uiState.settings.shortsAutoScrollEnabled,
                             onAutoScrollChange = viewModel::updateShortsAutoScrollEnabled,
                             initialRepeatSameVideoEnabled = uiState.settings.shortsRepeatSameVideoEnabled,
@@ -1857,9 +1888,9 @@ fun RahmaRiadApp(
                             onOpenAbout = { viewModel.selectTab(ScreenTab.ABOUT) },
                             onResetUsageHints = viewModel::resetUsageHints,
                             onOpenEqualizer = { AddonLauncher.launchAudioEqualizer(context) },
-                            activeAddonsCount = AppAddonId.storeEntries.count { uiState.addonStates[it]?.isActive == true },
-                            installedAddonsCount = AppAddonId.storeEntries.count { uiState.addonStates[it]?.isInstalled == true },
-                            totalAddonsCount = AppAddonId.storeEntries.size,
+                            activeAddonsCount = AppAddonId.availableStoreEntries.count { uiState.addonStates[it]?.isActive == true },
+                            installedAddonsCount = AppAddonId.availableStoreEntries.count { uiState.addonStates[it]?.isInstalled == true },
+                            totalAddonsCount = AppAddonId.availableStoreEntries.size,
                             onOpenAddonsStore = { viewModel.selectTab(ScreenTab.ADDONS) },
                             hasAppLockPin = uiState.hasAppLockPin,
                             onConfigureAppLockPin = { pin -> viewModel.configureAppLockPinAndEnable(pin) },
@@ -2129,6 +2160,15 @@ fun RahmaRiadApp(
                 onSavePreferences = viewModel::updateDownloadPreferences,
                 onConfirmDownload = { song, type, videoQ, audioQ ->
                     viewModel.startDownload(song, type, videoQ, audioQ)
+                },
+                onConfirmDownloadWithHeight = { song, type, videoQ, targetHeightPx, audioQ ->
+                    viewModel.startDownload(
+                        song = song,
+                        type = type,
+                        videoQuality = videoQ,
+                        audioQuality = audioQ,
+                        targetHeightPx = targetHeightPx
+                    )
                 }
             )
         }
@@ -2291,7 +2331,7 @@ fun RahmaRiadApp(
                     .drawBehind {
                         val p = readExpandFraction()
                         if (p > 0.01f) {
-                            drawRect(Color.Black.copy(alpha = (p * 0.85f).coerceIn(0f, 0.85f)))
+                            drawRect(Color.Black.copy(alpha = (p * 0.25f).coerceIn(0f, 0.25f)))
                         }
                     }
             )
@@ -2301,9 +2341,14 @@ fun RahmaRiadApp(
                     .graphicsLayer {
                         val p = readExpandFraction()
                         translationY = (1f - p) * dockedTopY
+                        val scale = 0.86f + (0.14f * p)
+                        scaleX = scale
+                        scaleY = scale
+                        transformOrigin = TransformOrigin(0.5f, 0f)
+                        alpha = 1f
                         clip = p < 0.999f
                         shape = if (p < 0.999f) {
-                            RoundedCornerShape(topStart = ((1f - p) * 14f).dp, topEnd = ((1f - p) * 14f).dp)
+                            RoundedCornerShape(topStart = ((1f - p) * 16f).dp, topEnd = ((1f - p) * 16f).dp)
                         } else {
                             RectangleShape
                         }
@@ -2456,14 +2501,21 @@ fun RahmaRiadApp(
                     onMinimizeDragDelta = { deltaY ->
                         if (!isInteractivePlayerDrag) {
                             isInteractivePlayerDrag = true
+                            lastPlayerDragDeltaY = 0f
                             AppCacheManager.cancelAllBackgroundPrefetches()
                         }
+                        if (deltaY != 0f) lastPlayerDragDeltaY = deltaY
                         val base = if (interactiveDragProgress >= 0f) interactiveDragProgress else playerExpandProgress.value
                         interactiveDragProgress = (base - (deltaY / dockTravelPx)).coerceIn(0f, 1f)
                     },
                     onMinimizeDragEnd = { shouldMinimize ->
                         val releaseP = readExpandFraction()
-                        val minimizeNow = shouldMinimize || releaseP < 0.80f
+                        val minimizeNow = when {
+                            lastPlayerDragDeltaY < -3f -> false
+                            lastPlayerDragDeltaY > 4f && releaseP < 0.90f -> true
+                            else -> shouldMinimize || releaseP < 0.72f
+                        }
+                        lastPlayerDragDeltaY = 0f
                         playerExpandScope.launch {
                             playerExpandProgress.snapTo(releaseP)
                             interactiveDragProgress = -1f
@@ -2473,9 +2525,9 @@ fun RahmaRiadApp(
                             }
                             playerExpandProgress.animateTo(
                                 targetValue = if (minimizeNow) 0f else 1f,
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                    stiffness = 1800f
+                                animationSpec = tween(
+                                    durationMillis = 480,
+                                    easing = FastOutSlowInEasing
                                 )
                             )
                         }

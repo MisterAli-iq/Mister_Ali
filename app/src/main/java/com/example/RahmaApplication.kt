@@ -5,6 +5,7 @@ import android.content.ComponentCallbacks2
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import com.example.data.cache.AppCacheManager
+import com.example.data.cache.CrashDiagnosticsLogger
 import com.example.data.cache.SessionVideoCacheManager
 import com.example.data.local.LocalMediaThumbnailHelper
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -37,6 +38,7 @@ class RahmaApplication : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        CrashDiagnosticsLogger.install(this)
         // Isolated add-on OS processes (:addon_montage, :addon_vault, :addon_cleaner, :addon_equalizer)
         // must NEVER touch the main player's playback session cache or run main-app startup housekeeping.
         if (isIsolatedAddonProcess()) {

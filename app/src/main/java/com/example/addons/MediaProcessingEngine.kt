@@ -72,6 +72,16 @@ object MediaProcessingEngine {
             var frameRate = ""
             var sizeBytes = item.fileSizeBytes
 
+            val probed = if (!item.isAudio) {
+                runCatching {
+                    LocalMediaScanner.extractEmbeddedMetadata(
+                        context = context,
+                        uriString = item.uriString.ifBlank { item.localFilePath },
+                        fallbackFilePath = item.localFilePath
+                    )
+                }.getOrNull()
+            } else null
+
             val retriever = MediaMetadataRetriever()
             try {
                 val configured = setRetrieverSource(context, retriever, item)
@@ -92,12 +102,25 @@ object MediaProcessingEngine {
                         mimeType = it
                     }
                     retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toFloatOrNull()?.let { fps ->
-                        if (fps > 0f) frameRate = "${fps.toInt()} fps"
+                        if (fps > 0f) frameRate = com.example.model.PreferredQuality.formatFpsArabic(fps)
                     }
                 }
             } catch (_: Exception) {
             } finally {
                 runCatching { retriever.release() }
+            }
+
+            if (probed != null) {
+                if ((width <= 0 || height <= 0) && probed.widthPx > 0 && probed.heightPx > 0) {
+                    width = probed.widthPx
+                    height = probed.heightPx
+                }
+                if (durationMs <= 0L && probed.durationMs > 0L) {
+                    durationMs = probed.durationMs
+                }
+                if (frameRate.isBlank() && probed.frameRateFps > 0f) {
+                    frameRate = com.example.model.PreferredQuality.formatFpsArabic(probed.frameRateFps)
+                }
             }
 
             if (sizeBytes <= 0L) {
@@ -108,15 +131,20 @@ object MediaProcessingEngine {
                 }
             }
 
+            val shortSide = if (width > 0 && height > 0) minOf(width, height) else maxOf(width, height)
             val resolutionLabel = when {
                 item.isAudio -> "ملف صوتي"
-                height >= 2160 || width >= 3840 -> "4K Ultra HD (${width}×${height})"
-                height >= 1440 -> "2K QHD (${width}×${height})"
-                height >= 1080 -> "1080p Full HD (${width}×${height})"
-                height >= 720 -> "720p HD (${width}×${height})"
-                height >= 480 -> "480p SD (${width}×${height})"
+                shortSide >= 4000 || maxOf(width, height) >= 7500 -> "8K Ultra HD (${width}×${height})"
+                shortSide >= 2000 || maxOf(width, height) >= 3800 -> "4K Ultra HD (${width}×${height})"
+                shortSide >= 1350 -> "1440p 2K QHD (${width}×${height})"
+                shortSide >= 1000 -> "1080p Full HD (${width}×${height})"
+                shortSide >= 680 -> "720p HD (${width}×${height})"
+                shortSide >= 450 -> "480p SD (${width}×${height})"
+                shortSide >= 330 -> "360p (${width}×${height})"
+                shortSide >= 215 -> "240p (${width}×${height})"
+                shortSide >= 120 -> "144p (${width}×${height})"
                 height > 0 && width > 0 -> "${width}×${height}"
-                else -> "فيديو قياسي"
+                else -> "غير محدد"
             }
 
             val bitrateLabel = when {
@@ -145,7 +173,7 @@ object MediaProcessingEngine {
                 durationMs = durationMs,
                 fileSizeFormatted = item.fileSizeFormatted.ifBlank { LocalMediaScanner.formatFileSize(sizeBytes) },
                 bitrateFormatted = bitrateLabel,
-                frameRateFormatted = frameRate.ifBlank { if (item.isAudio) "—" else "30 fps" },
+                frameRateFormatted = frameRate.ifBlank { if (item.isAudio) "—" else "غير محدد" },
                 folderName = item.folderName.ifBlank { if (item.isAudio) "Audio" else "Video" },
                 storagePath = item.localFilePath.ifBlank { item.uriString },
                 dateFormatted = dateStr

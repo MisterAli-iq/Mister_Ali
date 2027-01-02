@@ -442,7 +442,8 @@ fun YouTubeTopBar(
                                     TopBarActionId.ADDON_EQUALIZER,
                                     TopBarActionId.ADDON_PRIVATE_VAULT,
                                     TopBarActionId.ADDON_STORAGE_CLEANER -> {
-                                        val targetAddon = action.addonId!!
+                                        val targetAddon = action.addonId
+                                        if (targetAddon != null && !targetAddon.isComingSoon) {
                                         val isActive = addonStates[targetAddon]?.isActive == true
                                         val iconTint = action.accentTint(activeAccent)
                                         TopBarLongPressSlot(
@@ -467,6 +468,7 @@ fun YouTubeTopBar(
                                                     )
                                                 }
                                             }
+                                        }
                                         }
                                     }
                                 }

@@ -730,15 +730,28 @@ object DownloadEngineManager {
         existingDownloadId: String? = null,
         forceRenewLink: Boolean = false,
         audioDownloadQuality: AudioDownloadQuality = AudioDownloadQuality.HIGH,
-        forceNewCopy: Boolean = false
+        forceNewCopy: Boolean = false,
+        targetHeightPx: Int? = null
     ): String {
         val appCtx = context.applicationContext ?: context
         ensureNotificationChannel(appCtx)
         val dao = AppDatabase.getDatabase(appCtx).appDao()
 
+        val isMainThread = android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
         val safeSongKey = song.id.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "media" }
         val normalizedYtId = song.youtubeVideoId.trim()
-        val existingMatch = if (existingDownloadId.isNullOrBlank() && !forceNewCopy) {
+        val liveMatchId = if (existingDownloadId.isNullOrBlank() && !forceNewCopy) {
+            liveProgressMap.value.entries.firstOrNull { (_, st) ->
+                st.downloadType == type &&
+                    st.status == DownloadStatus.DOWNLOADING &&
+                    ((normalizedYtId.isNotBlank() && st.song.youtubeVideoId.equals(normalizedYtId, ignoreCase = true)) ||
+                        st.song.id == song.id)
+            }?.key
+        } else null
+        if (!liveMatchId.isNullOrBlank() && !forceRenewLink && !forceNewCopy && activeJobs[liveMatchId]?.isActive == true) {
+            return liveMatchId
+        }
+        val existingMatch = if (existingDownloadId.isNullOrBlank() && !forceNewCopy && !isMainThread) {
             runCatching {
                 kotlinx.coroutines.runBlocking(Dispatchers.IO) {
                     kotlinx.coroutines.withTimeoutOrNull(450L) {
@@ -784,7 +797,7 @@ object DownloadEngineManager {
         pausedFlags.remove(resolvedDownloadId)
         cancelledFlags.remove(resolvedDownloadId)
 
-        val priorEntity = if (!forceNewCopy) {
+        val priorEntity = if (!forceNewCopy && !isMainThread) {
             runCatching {
                 kotlinx.coroutines.runBlocking(Dispatchers.IO) {
                     kotlinx.coroutines.withTimeoutOrNull(450L) {
@@ -792,7 +805,7 @@ object DownloadEngineManager {
                     }
                 }
             }.getOrNull() ?: existingMatch
-        } else null
+        } else existingMatch
 
         val storageDir = if (type == DownloadType.AUDIO_ONLY) audioDownloadsDir(appCtx) else downloadsDir(appCtx)
         val tentativeExt = if (type == DownloadType.AUDIO_ONLY) "m4a" else "mp4"
@@ -829,10 +842,11 @@ object DownloadEngineManager {
         val checkpointTotal = if (checkpointMeta.videoTotalBytes > 0L) {
             checkpointMeta.videoTotalBytes + checkpointMeta.audioTotalBytes.coerceAtLeast(0L)
         } else -1L
+        val priorTotalBytes = priorEntity?.totalBytes ?: -1L
         val preservedTotalBytes = when {
             forceRenewLink -> -1L
             checkpointTotal > 0L -> checkpointTotal
-            (priorEntity?.totalBytes ?: -1L) > 0L -> priorEntity!!.totalBytes
+            priorTotalBytes > 0L -> priorTotalBytes
             else -> -1L
         }
         val preservedPercent = when {
@@ -937,7 +951,8 @@ object DownloadEngineManager {
                         maxAttempts = AppSettings.computeEffectiveRetryAttempts(autoRetryEnabled, autoRetryMaxCount),
                         forceRenewLink = forceRenewLink,
                         initialEntity = initialEntity,
-                        audioDownloadQuality = audioDownloadQuality
+                        audioDownloadQuality = audioDownloadQuality,
+                        targetHeightPx = targetHeightPx
                     )
                 }
             } catch (ce: CancellationException) {
@@ -1432,7 +1447,8 @@ object DownloadEngineManager {
         maxAttempts: Int,
         forceRenewLink: Boolean,
         initialEntity: DownloadEntity,
-        audioDownloadQuality: AudioDownloadQuality = AudioDownloadQuality.HIGH
+        audioDownloadQuality: AudioDownloadQuality = AudioDownloadQuality.HIGH,
+        targetHeightPx: Int? = null
     ) {
         val dao = AppDatabase.getDatabase(context).appDao()
         val storageDir = downloadsDir(context)
@@ -1477,8 +1493,9 @@ object DownloadEngineManager {
                 if (forceFreshUrl || attempt > 1) {
                     MediaStreamResolver.invalidateCachedStream(sourceUrl, song.youtubeVideoId)
                 }
-                val activeTargetHeightPx = if (type == DownloadType.FULL_VIDEO && activeDownloadQuality != PreferredQuality.AUTO) {
-                    activeDownloadQuality.maxHeightPx
+                val activeTargetHeightPx = if (type == DownloadType.FULL_VIDEO) {
+                    targetHeightPx?.takeIf { it >= 144 }
+                        ?: if (activeDownloadQuality != PreferredQuality.AUTO) activeDownloadQuality.maxHeightPx else null
                 } else {
                     null
                 }
@@ -1514,6 +1531,7 @@ object DownloadEngineManager {
                             manifestUrl = hlsManifestUrl,
                             requestHeaders = hlsResolved.requestHeaders,
                             targetHeightPx = activeTargetHeightPx ?: activeDownloadQuality.maxHeightPx,
+                            strictHeightLock = activeTargetHeightPx != null,
                             storageDir = storageDir
                         )
                         if (hlsResult != null) {
@@ -1605,6 +1623,7 @@ object DownloadEngineManager {
                             manifestUrl = hlsManifestUrl,
                             requestHeaders = hlsResolved.requestHeaders,
                             targetHeightPx = activeTargetHeightPx ?: activeDownloadQuality.maxHeightPx,
+                            strictHeightLock = activeTargetHeightPx != null,
                             storageDir = storageDir
                         )
                         if (hlsResult != null) {
@@ -1630,11 +1649,10 @@ object DownloadEngineManager {
                     if (isPausedOrCancelled(downloadId)) return
                     forceFreshUrl = true
                     if (type == DownloadType.FULL_VIDEO) {
+                        // NEVER downgrade the user's chosen resolution on retry!
+                        // Alternate between adaptive & progressive/HLS sources at the SAME resolution and highest FPS.
                         if (attempt >= 2) {
-                            preferSafeProgressive = true
-                        }
-                        if (attempt >= 3) {
-                            activeDownloadQuality = MainViewModel.nextLowerQuality(activeDownloadQuality)
+                            preferSafeProgressive = !preferSafeProgressive
                             triedHlsAtTargetQuality = false
                         }
                     }
@@ -1917,8 +1935,8 @@ object DownloadEngineManager {
                     MediaStreamResolver.reportPlaybackFailure(failedUrl, sourceUrl, song.youtubeVideoId)
                 }
                 forceFreshUrl = true
-                // Keep resuming the exact same quality once if bytes are actively advancing;
-                // if progress is stalled (0 new bytes or repeated failures), escalate to HLS / progressive / lower quality!
+                // Keep resuming the exact same resolution and highest FPS; if stalled, try HLS / alternate source
+                // at the EXACT SAME chosen resolution — NEVER silently downgrade the user's resolution!
                 val shouldEscalateFallback = currentOnDiskBytes <= 0L || stalledProgressAttempts >= 2 || attempt >= 3
                 if (type == DownloadType.FULL_VIDEO && shouldEscalateFallback) {
                     if (!triedHlsAtTargetQuality) {
@@ -1928,9 +1946,11 @@ object DownloadEngineManager {
                         preferSafeProgressive = true
                     } else {
                         clearAllPartialArtifactsForPath(targetFile.absolutePath)
-                        preferSafeProgressive = true
-                        activeDownloadQuality = MainViewModel.nextLowerQuality(activeDownloadQuality)
+                        preferSafeProgressive = false
                         triedHlsAtTargetQuality = false
+                        if (extractedYtId.isNotBlank()) {
+                            MediaStreamResolver.clearVideoClientCooldowns(extractedYtId)
+                        }
                     }
                 }
                 if (attempt < effectiveMaxAttempts) {
@@ -2081,6 +2101,7 @@ object DownloadEngineManager {
         } else null
         val resolvedWidthPx = if (embeddedMeta != null && embeddedMeta.widthPx > 0) embeddedMeta.widthPx else song.widthPx
         val resolvedHeightPx = if (embeddedMeta != null && embeddedMeta.heightPx > 0) embeddedMeta.heightPx else song.heightPx
+        val resolvedFrameRateFps = if (embeddedMeta != null && embeddedMeta.frameRateFps > 0f) embeddedMeta.frameRateFps else 0f
         val resolvedDurationFormatted = if (LocalMediaScanner.isValidDurationLabel(initialEntity.durationFormatted)) {
             initialEntity.durationFormatted
         } else if (embeddedMeta != null && embeddedMeta.durationMs > 0L) {
@@ -2116,7 +2137,10 @@ object DownloadEngineManager {
             errorMessage = "",
             isShort = isShortByActualVideo,
             channelName = initialEntity.channelName.ifBlank { song.composer.trim() },
-            folderName = resolvedFolderName
+            folderName = resolvedFolderName,
+            widthPx = resolvedWidthPx,
+            heightPx = resolvedHeightPx,
+            frameRateFps = resolvedFrameRateFps
         )
         runCatching { dao.saveDownload(completedEntity) }
             .onFailure { err -> Log.w(TAG, "saveDownload completion failed safely: ${err.message}") }
@@ -2150,7 +2174,7 @@ object DownloadEngineManager {
                         durationMs = embeddedMeta?.durationMs ?: 0L,
                         widthPx = resolvedWidthPx,
                         heightPx = resolvedHeightPx,
-                        frameRateFps = embeddedMeta?.frameRateFps ?: 0f,
+                        frameRateFps = resolvedFrameRateFps,
                         folderPath = displayFolderPath,
                         thumbnailLocalPath = finalThumbPath
                     )
@@ -2159,11 +2183,16 @@ object DownloadEngineManager {
         }
 
         removeLiveProgress(downloadId)
+        val verifiedQualityHint = if (type == DownloadType.FULL_VIDEO && resolvedWidthPx > 0 && resolvedHeightPx > 0) {
+            val shortSide = minOf(resolvedWidthPx, resolvedHeightPx)
+            val fpsInt = if (resolvedFrameRateFps > 0f) kotlin.math.round(resolvedFrameRateFps).toInt() else 0
+            " • ${PreferredQuality.formatHeightWithFpsBadge(shortSide, fpsInt)}"
+        } else ""
         val completionLine = if (savedInCustomFolder) {
             val folderTag = if (type == DownloadType.AUDIO_ONLY) DownloadFolderManager.AUDIO_SUBFOLDER_NAME else DownloadFolderManager.VIDEO_SUBFOLDER_NAME
-            "اكتمل التنزيل ($sizeFormatted) — محفوظ في مجلد $folderTag"
+            "اكتمل التنزيل ($sizeFormatted$verifiedQualityHint) — محفوظ في مجلد $folderTag"
         } else {
-            "اكتمل التنزيل ($sizeFormatted) — محفوظ في التنزيلات والملفات المحلية"
+            "اكتمل التنزيل ($sizeFormatted$verifiedQualityHint) — محفوظ في التنزيلات والملفات المحلية"
         }
         postDownloadNotification(
             context = context,
@@ -2562,6 +2591,19 @@ object DownloadEngineManager {
         return null
     }
 
+    internal fun computeNormalizedMuxTimestampUs(
+        rawPtsUs: Long,
+        baseStartUs: Long,
+        lastWrittenPtsUs: Long
+    ): Long {
+        val shifted = (rawPtsUs - baseStartUs).coerceAtLeast(0L)
+        return when {
+            lastWrittenPtsUs < 0L -> shifted
+            shifted < lastWrittenPtsUs -> lastWrittenPtsUs
+            else -> shifted
+        }
+    }
+
     internal fun muxMp4VideoAndAudio(videoFile: File, audioFile: File, outputFile: File): Boolean {
         var videoExtractor: MediaExtractor? = null
         var audioExtractor: MediaExtractor? = null
@@ -2609,6 +2651,11 @@ object DownloadEngineManager {
             videoExtractor.selectTrack(videoTrackIndex)
             audioExtractor.selectTrack(audioTrackIndex)
 
+            // Determine shared origin timestamp so exact relative A/V sync offset is preserved losslessly
+            val firstVideoPts = videoExtractor.sampleTime.takeIf { it >= 0L } ?: 0L
+            val firstAudioPts = audioExtractor.sampleTime.takeIf { it >= 0L } ?: 0L
+            val sharedBaseStartUs = minOf(firstVideoPts, firstAudioPts)
+
             val videoMaxInput = if (videoFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
                 runCatching { videoFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE) }.getOrDefault(0)
             } else 0
@@ -2616,14 +2663,20 @@ object DownloadEngineManager {
                 runCatching { audioFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE) }.getOrDefault(0)
             } else 0
             val maxCap = if (com.example.data.cache.DevicePerformanceProfile.isLiteModeActive) {
-                1536 * 1024 // 1.5 MB cap in Lite Mode to prevent OOM during muxing
+                2 * 1024 * 1024 // 2 MB cap in Lite Mode
             } else {
-                3 * 1024 * 1024 // 3 MB cap on standard/high-end devices
+                8 * 1024 * 1024 // 8 MB cap to safely hold 4K/8K keyframes without truncation
             }
             val bufferCapacity = maxOf(512 * 1024, videoMaxInput, audioMaxInput)
                 .coerceAtMost(maxCap)
 
             muxer = MediaMuxer(outputFile.absolutePath, muxerOutputFormat)
+            if (videoFormat.containsKey(MediaFormat.KEY_ROTATION)) {
+                val rotation = runCatching { videoFormat.getInteger(MediaFormat.KEY_ROTATION) }.getOrDefault(0)
+                if (rotation == 90 || rotation == 180 || rotation == 270) {
+                    runCatching { muxer.setOrientationHint(rotation) }
+                }
+            }
             val muxVideoTrack = muxer.addTrack(videoFormat)
             val muxAudioTrack = muxer.addTrack(audioFormat)
             muxer.start()
@@ -2636,32 +2689,52 @@ object DownloadEngineManager {
             }
             val bufferInfo = MediaCodec.BufferInfo()
 
-            fun copyTrack(extractor: MediaExtractor, targetTrack: Int) {
-                var lastPtsUs = -1L
-                while (true) {
-                    buffer.clear()
-                    bufferInfo.offset = 0
-                    bufferInfo.size = extractor.readSampleData(buffer, 0)
-                    if (bufferInfo.size < 0) break
-                    var pts = extractor.sampleTime.coerceAtLeast(0L)
-                    if (pts < lastPtsUs) {
-                        pts = lastPtsUs
+            // Lossless interleaved remux: zero re-encoding, every single original video/audio sample preserved
+            // in chronological PTS order so original frame rate (24/30/60/120fps) and A/V sync remain exact.
+            var hasVideoSample = videoExtractor.sampleTime >= 0L
+            var hasAudioSample = audioExtractor.sampleTime >= 0L
+            var lastVideoPtsUs = -1L
+            var lastAudioPtsUs = -1L
+
+            while (hasVideoSample || hasAudioSample) {
+                val nextVideoPts = if (hasVideoSample) videoExtractor.sampleTime.coerceAtLeast(0L) else Long.MAX_VALUE
+                val nextAudioPts = if (hasAudioSample) audioExtractor.sampleTime.coerceAtLeast(0L) else Long.MAX_VALUE
+                val writeVideo = hasVideoSample && (!hasAudioSample || nextVideoPts <= nextAudioPts)
+
+                val extractor = if (writeVideo) videoExtractor else audioExtractor
+                val targetTrack = if (writeVideo) muxVideoTrack else muxAudioTrack
+
+                buffer.clear()
+                bufferInfo.offset = 0
+                val sampleSize = extractor.readSampleData(buffer, 0)
+                if (sampleSize < 0) {
+                    if (writeVideo) hasVideoSample = false else hasAudioSample = false
+                    continue
+                }
+                bufferInfo.size = sampleSize
+                val rawPts = extractor.sampleTime.coerceAtLeast(0L)
+                val normalizedPts = if (writeVideo) {
+                    computeNormalizedMuxTimestampUs(rawPts, sharedBaseStartUs, lastVideoPtsUs).also {
+                        lastVideoPtsUs = it
                     }
-                    lastPtsUs = pts
-                    bufferInfo.presentationTimeUs = pts
-                    val rawFlags = extractor.sampleFlags
-                    bufferInfo.flags = if ((rawFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
-                        MediaCodec.BUFFER_FLAG_KEY_FRAME
-                    } else {
-                        0
+                } else {
+                    computeNormalizedMuxTimestampUs(rawPts, sharedBaseStartUs, lastAudioPtsUs).also {
+                        lastAudioPtsUs = it
                     }
-                    muxer.writeSampleData(targetTrack, buffer, bufferInfo)
-                    extractor.advance()
+                }
+                bufferInfo.presentationTimeUs = normalizedPts
+                val rawFlags = extractor.sampleFlags
+                bufferInfo.flags = if ((rawFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                    MediaCodec.BUFFER_FLAG_KEY_FRAME
+                } else {
+                    0
+                }
+                muxer.writeSampleData(targetTrack, buffer, bufferInfo)
+                val advanced = extractor.advance()
+                if (!advanced || extractor.sampleTime < 0L) {
+                    if (writeVideo) hasVideoSample = false else hasAudioSample = false
                 }
             }
-
-            copyTrack(videoExtractor, muxVideoTrack)
-            copyTrack(audioExtractor, muxAudioTrack)
             true
         } catch (t: Throwable) {
             Log.w(TAG, "MediaMuxer failed safely: ${t.message}")
@@ -2765,6 +2838,7 @@ object DownloadEngineManager {
         manifestUrl: String,
         requestHeaders: Map<String, String>,
         targetHeightPx: Int,
+        strictHeightLock: Boolean = true,
         storageDir: File
     ): HlsDownloadResult? {
         val masterBody = fetchHlsText(manifestUrl, requestHeaders) ?: return null
@@ -2793,63 +2867,30 @@ object DownloadEngineManager {
             if (type == DownloadType.AUDIO_ONLY && defaultAudioUri != null) {
                 variantUrl = defaultAudioUri
             } else {
-                data class HlsVariantCandidate(
-                    val heightPx: Int,
-                    val bandwidth: Long,
-                    val codecWeight: Int,
-                    val audioGroupId: String,
-                    val uri: String
-                )
-                val variants = mutableListOf<HlsVariantCandidate>()
-                for (i in lines.indices) {
-                    val line = lines[i]
-                    if (line.startsWith("#EXT-X-STREAM-INF", ignoreCase = true)) {
-                        val resMatch = Regex("""RESOLUTION=(\d+)x(\d+)""", RegexOption.IGNORE_CASE).find(line)
-                        val h = if (resMatch != null) {
-                            val w = resMatch.groupValues[1].toIntOrNull() ?: 0
-                            val ht = resMatch.groupValues[2].toIntOrNull() ?: 360
-                            MediaStreamResolver.normalizeResolutionHeight(widthPx = w, heightPx = ht)
-                                .takeIf { it >= 144 } ?: if (w > 0 && ht > 0) minOf(w, ht) else ht
-                        } else {
-                            360
-                        }
-                        val bw = Regex("""BANDWIDTH=(\d+)""", RegexOption.IGNORE_CASE).find(line)
-                            ?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
-                        val codecs = Regex("""CODECS="([^"]+)"""", RegexOption.IGNORE_CASE).find(line)
-                            ?.groupValues?.getOrNull(1)?.lowercase().orEmpty()
-                        val audioGroup = Regex("""AUDIO="([^"]+)"""", RegexOption.IGNORE_CASE).find(line)
-                            ?.groupValues?.getOrNull(1).orEmpty()
-                        val codecWeight = when {
-                            codecs.contains("avc1") || codecs.contains("avc3") -> 10
-                            codecs.contains("hvc1") || codecs.contains("hev1") -> 7
-                            codecs.contains("vp09") || codecs.contains("vp9") -> 5
-                            codecs.contains("av01") -> 1
-                            else -> 6
-                        }
-                        val nextUri = lines.drop(i + 1).firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
-                        val resolvedUri = nextUri?.let { resolveHlsRelativeUrl(manifestUrl, it) }
-                        if (resolvedUri != null) {
-                            variants += HlsVariantCandidate(
-                                heightPx = h,
-                                bandwidth = bw,
-                                codecWeight = codecWeight,
-                                audioGroupId = audioGroup,
-                                uri = resolvedUri
-                            )
-                        }
+                val variants = MediaStreamResolver.parseHlsMasterVariantsWithFps(masterBody, manifestUrl)
+                    .filter { it.uri.isNotBlank() }
+                if (variants.isEmpty()) return null
+                // Prefer exact target resolution + HIGHEST available FRAME-RATE first (never silently downgrade an explicit selection!)
+                val exactVariants = variants.filter { it.heightPx == targetHeightPx }
+                val variantPool = when {
+                    exactVariants.isNotEmpty() -> exactVariants
+                    strictHeightLock -> return null
+                    else -> {
+                        val atOrBelow = variants.filter { it.heightPx in 1..targetHeightPx }
+                        val nearestPool = atOrBelow.ifEmpty { variants }
+                        val nearestHeight = nearestPool.minByOrNull { kotlin.math.abs(it.heightPx - targetHeightPx) }?.heightPx
+                            ?: return null
+                        nearestPool.filter { it.heightPx == nearestHeight }
                     }
                 }
-                if (variants.isEmpty()) return null
-                // Prefer H.264/HEVC mux-friendly codecs first at the exact or nearest target height
-                val nonAv1Variants = variants.filter { it.codecWeight > 1 }.ifEmpty { variants }
+                val nonAv1Variants = variantPool.filter { it.codecWeight > 1 }.ifEmpty { variantPool }
                 val pickedVariant = nonAv1Variants.minWithOrNull(
-                    compareBy<HlsVariantCandidate>(
-                        { kotlin.math.abs(it.heightPx - targetHeightPx) },
-                        { if (it.heightPx <= targetHeightPx) 0 else 1 },
+                    compareBy<com.example.data.remote.HlsMasterVariant>(
+                        { -it.frameRate },
                         { -it.codecWeight },
                         { -it.bandwidth }
                     )
-                ) ?: variants.first()
+                ) ?: nonAv1Variants.first()
                 variantUrl = pickedVariant.uri
                 if (type == DownloadType.FULL_VIDEO) {
                     val matchedAudio = if (pickedVariant.audioGroupId.isNotBlank()) {

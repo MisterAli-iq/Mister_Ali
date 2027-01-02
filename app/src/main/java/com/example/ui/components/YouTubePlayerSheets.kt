@@ -789,7 +789,7 @@ fun PlayerSettingsBottomSheet(
                     onOpenEqualizer()
                 }
             )
-            if (onEditAndDesignVideo != null) {
+            if (onEditAndDesignVideo != null && !com.example.addons.AppAddonId.PRO_MONTAGE_STUDIO.isComingSoon) {
                 SettingsSheetRow(
                     icon = Icons.Default.MovieCreation,
                     label = "تعديل وتصميم الفيديو",
@@ -803,7 +803,7 @@ fun PlayerSettingsBottomSheet(
                     }
                 )
             }
-            if (onConvertVideoToMp3 != null) {
+            if (onConvertVideoToMp3 != null && !com.example.addons.AppAddonId.AUDIO_STUDIO.isComingSoon) {
                 SettingsSheetRow(
                     icon = Icons.Default.AudioFile,
                     label = "تحويل إلى MP3",
@@ -1056,8 +1056,10 @@ fun PlayerOverflowBottomSheet(
                 modifier = Modifier.padding(bottom = 6.dp)
             )
 
-            if (onEditAndDesignVideo != null || onConvertVideoToMp3 != null) {
-                if (onEditAndDesignVideo != null) {
+            val showEditInSheet = onEditAndDesignVideo != null && !com.example.addons.AppAddonId.PRO_MONTAGE_STUDIO.isComingSoon
+            val showMp3InSheet = onConvertVideoToMp3 != null && !com.example.addons.AppAddonId.AUDIO_STUDIO.isComingSoon
+            if (showEditInSheet || showMp3InSheet) {
+                if (showEditInSheet) {
                     SettingsSheetRow(
                         icon = Icons.Default.MovieCreation,
                         label = "تعديل وتصميم الفيديو",
@@ -1067,11 +1069,11 @@ fun PlayerOverflowBottomSheet(
                         testTag = "overflow_sheet_edit_design_video",
                         onClick = {
                             dismissSheet()
-                            onEditAndDesignVideo()
+                            onEditAndDesignVideo?.invoke()
                         }
                     )
                 }
-                if (onConvertVideoToMp3 != null) {
+                if (showMp3InSheet) {
                     SettingsSheetRow(
                         icon = Icons.Default.AudioFile,
                         label = "تحويل إلى MP3",
@@ -1081,7 +1083,7 @@ fun PlayerOverflowBottomSheet(
                         testTag = "overflow_sheet_convert_mp3",
                         onClick = {
                             dismissSheet()
-                            onConvertVideoToMp3()
+                            onConvertVideoToMp3?.invoke()
                         }
                     )
                 }
@@ -2233,14 +2235,7 @@ fun PlayerDownloadFormatSheet(
                 } else {
                     PreferredQuality.entries.forEach { quality ->
                         val isSelected = selectedVideoQuality == quality
-                        val chipLabel = when (quality) {
-                            PreferredQuality.AUTO -> "تلقائي"
-                            PreferredQuality.HIGH -> "1080p"
-                            PreferredQuality.MEDIUM -> "720p"
-                            PreferredQuality.STANDARD_480 -> "480p"
-                            PreferredQuality.LOW_360 -> "360p"
-                            PreferredQuality.DATA_SAVER -> "توفير 360p"
-                        }
+                        val chipLabel = quality.shortChipLabel
                         FilterChip(
                             selected = isSelected,
                             onClick = {

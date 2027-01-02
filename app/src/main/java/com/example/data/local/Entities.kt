@@ -41,7 +41,10 @@ data class DownloadEntity(
     val errorMessage: String = "",
     val isShort: Boolean = false,
     val channelName: String = "",
-    val folderName: String = ""
+    val folderName: String = "",
+    val widthPx: Int = 0,
+    val heightPx: Int = 0,
+    val frameRateFps: Float = 0f
 )
 
 @Entity(tableName = "notifications")

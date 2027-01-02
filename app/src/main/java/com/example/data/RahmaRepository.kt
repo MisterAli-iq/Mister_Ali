@@ -60,7 +60,8 @@ class RahmaRepository(
     private data class ProbedDownloadVideoMeta(
         val widthPx: Int,
         val heightPx: Int,
-        val durationFormatted: String
+        val durationFormatted: String,
+        val frameRateFps: Float = 0f
     )
 
     private val probedDownloadMetaCache = ConcurrentHashMap<String, ProbedDownloadVideoMeta>()
@@ -765,8 +766,9 @@ class RahmaRepository(
                 )
             }.map { entity ->
                 val isAudio = entity.downloadType == "AUDIO_ONLY"
-                var resolvedWidth = 0
-                var resolvedHeight = 0
+                var resolvedWidth = entity.widthPx
+                var resolvedHeight = entity.heightPx
+                var resolvedFps = entity.frameRateFps
                 var resolvedDuration = entity.durationFormatted
 
                 if (!isAudio) {
@@ -779,6 +781,9 @@ class RahmaRepository(
                         if (probed.widthPx > 0 && probed.heightPx > 0) {
                             resolvedWidth = probed.widthPx
                             resolvedHeight = probed.heightPx
+                        }
+                        if (probed.frameRateFps > 0f) {
+                            resolvedFps = probed.frameRateFps
                         }
                         if (!com.example.data.local.LocalMediaScanner.isValidDurationLabel(resolvedDuration) &&
                             com.example.data.local.LocalMediaScanner.isValidDurationLabel(probed.durationFormatted)
@@ -811,7 +816,8 @@ class RahmaRepository(
                     channelName = entity.channelName,
                     folderName = entity.folderName,
                     widthPx = resolvedWidth,
-                    heightPx = resolvedHeight
+                    heightPx = resolvedHeight,
+                    frameRateFps = resolvedFps
                 )
             }
         }
@@ -826,7 +832,7 @@ class RahmaRepository(
             !dl.isCloudOnly &&
                 dl.downloadType == DownloadType.FULL_VIDEO &&
                 dl.status == com.example.model.DownloadStatus.COMPLETED &&
-                (dl.widthPx <= 0 || dl.heightPx <= 0 || !com.example.data.local.LocalMediaScanner.isValidDurationLabel(dl.durationFormatted)) &&
+                (dl.widthPx <= 0 || dl.heightPx <= 0 || dl.frameRateFps <= 0f || !com.example.data.local.LocalMediaScanner.isValidDurationLabel(dl.durationFormatted)) &&
                 dl.localFilePath.isNotBlank() &&
                 !probedDownloadMetaCache.containsKey("id:${dl.id}") &&
                 !probedDownloadMetaCache.containsKey(dl.localFilePath.trim())
@@ -889,10 +895,12 @@ class RahmaRepository(
             val localMatch = directLocal ?: pathMatchedLocal
             val w: Int
             val h: Int
+            val fps: Float
             val durFormatted: String
-            if (localMatch != null) {
+            if (localMatch != null && localMatch.widthPx > 0 && localMatch.heightPx > 0 && localMatch.frameRateFps > 0f) {
                 w = localMatch.widthPx
                 h = localMatch.heightPx
+                fps = localMatch.frameRateFps
                 durFormatted = localMatch.durationFormatted.ifBlank {
                     if (localMatch.durationMs > 0L) com.example.data.local.LocalMediaScanner.formatDuration(localMatch.durationMs) else ""
                 }
@@ -900,21 +908,25 @@ class RahmaRepository(
                 val meta = runCatching {
                     com.example.data.local.LocalMediaScanner.extractEmbeddedMetadata(context, playableUri)
                 }.getOrNull()
-                w = meta?.widthPx ?: 0
-                h = meta?.heightPx ?: 0
+                w = meta?.widthPx?.takeIf { it > 0 } ?: localMatch?.widthPx ?: 0
+                h = meta?.heightPx?.takeIf { it > 0 } ?: localMatch?.heightPx ?: 0
+                fps = meta?.frameRateFps?.takeIf { it > 0f } ?: localMatch?.frameRateFps ?: 0f
                 durFormatted = if (meta != null && meta.durationMs > 0L) {
                     com.example.data.local.LocalMediaScanner.formatDuration(meta.durationMs)
-                } else ""
+                } else {
+                    localMatch?.durationFormatted.orEmpty()
+                }
             } else {
-                w = 0
-                h = 0
-                durFormatted = ""
+                w = localMatch?.widthPx ?: 0
+                h = localMatch?.heightPx ?: 0
+                fps = localMatch?.frameRateFps ?: 0f
+                durFormatted = localMatch?.durationFormatted.orEmpty()
             }
 
-            val cached = ProbedDownloadVideoMeta(w, h, durFormatted)
+            val cached = ProbedDownloadVideoMeta(w, h, durFormatted, fps)
             probedDownloadMetaCache["id:${dl.id}"] = cached
             val hasValidProbedDuration = com.example.data.local.LocalMediaScanner.isValidDurationLabel(durFormatted)
-            if ((w > 0 && h > 0) || hasValidProbedDuration) {
+            if ((w > 0 && h > 0) || fps > 0f || hasValidProbedDuration) {
                 probedDownloadMetaCache[rawPath] = cached
                 if (playableUri.isNotBlank() && playableUri != rawPath) {
                     probedDownloadMetaCache[playableUri] = cached
@@ -932,18 +944,29 @@ class RahmaRepository(
                     } else {
                         existing.durationFormatted
                     }
+                    val nextW = w.takeIf { it > 0 } ?: existing.widthPx
+                    val nextH = h.takeIf { it > 0 } ?: existing.heightPx
+                    val nextFps = fps.takeIf { it > 0f } ?: existing.frameRateFps
                     val probedDurSec = DownloadFolderManager.parseDurationToSeconds(nextDuration)
                     val isShortOrPortrait = existing.isShort ||
-                        (w > 0 && h > w) ||
+                        (nextW > 0 && nextH > nextW) ||
                         (probedDurSec in 1..60) ||
                         existing.sourceUrl.contains("/shorts/", ignoreCase = true) ||
                         existing.sourceUrl.contains("/reel/", ignoreCase = true) ||
                         existing.sourceUrl.contains("/reels/", ignoreCase = true)
-                    if (existing.isShort != isShortOrPortrait || nextDuration != existing.durationFormatted) {
+                    if (existing.isShort != isShortOrPortrait ||
+                        nextDuration != existing.durationFormatted ||
+                        nextW != existing.widthPx ||
+                        nextH != existing.heightPx ||
+                        nextFps != existing.frameRateFps
+                    ) {
                         updatesToPersist.add(
                             existing.copy(
                                 isShort = isShortOrPortrait,
-                                durationFormatted = nextDuration
+                                durationFormatted = nextDuration,
+                                widthPx = nextW,
+                                heightPx = nextH,
+                                frameRateFps = nextFps
                             )
                         )
                     }
@@ -1120,8 +1143,9 @@ class RahmaRepository(
 
             val metaW = embeddedMeta?.widthPx ?: 0
             val metaH = embeddedMeta?.heightPx ?: 0
+            val metaFps = embeddedMeta?.frameRateFps ?: 0f
             if (metaW > 0 && metaH > 0) {
-                val cached = ProbedDownloadVideoMeta(metaW, metaH, recognizedDuration)
+                val cached = ProbedDownloadVideoMeta(metaW, metaH, recognizedDuration, metaFps)
                 probedDownloadMetaCache[entry.documentUri.trim()] = cached
                 if (normalizedUri.isNotBlank()) {
                     probedDownloadMetaCache[normalizedUri] = cached
@@ -1162,7 +1186,10 @@ class RahmaRepository(
                     errorMessage = "",
                     isShort = isShortForSynced,
                     channelName = recognizedChannelName,
-                    folderName = entry.folderName.ifBlank { prev?.folderName.orEmpty() }
+                    folderName = entry.folderName.ifBlank { prev?.folderName.orEmpty() },
+                    widthPx = metaW.takeIf { it > 0 } ?: prev?.widthPx ?: 0,
+                    heightPx = metaH.takeIf { it > 0 } ?: prev?.heightPx ?: 0,
+                    frameRateFps = metaFps.takeIf { it > 0f } ?: prev?.frameRateFps ?: 0f
                 )
             )
             visibleCount++
@@ -1850,9 +1877,9 @@ class RahmaRepository(
                 currentCandidateUrl?.let { failedUrl ->
                     MediaStreamResolver.reportPlaybackFailure(failedUrl, sourceUrl, song.youtubeVideoId)
                 }
-                preferSafeProgressive = true
+                // Keep user's chosen resolution strictly locked; alternate between adaptive & progressive at the same resolution
                 if (attempt >= 2) {
-                    activeQuality = com.example.ui.viewmodel.MainViewModel.nextLowerQuality(activeQuality)
+                    preferSafeProgressive = !preferSafeProgressive
                 }
                 if (attempt < maxAttempts) {
                     delay(800L * attempt)

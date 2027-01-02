@@ -30,6 +30,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -38,6 +39,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +52,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.remote.AvailableDownloadQuality
+import com.example.data.remote.MediaStreamResolver
 import com.example.model.AppSettings
 import com.example.model.AudioDownloadQuality
 import com.example.model.DownloadType
@@ -71,7 +75,8 @@ fun DownloadDialog(
     onDismiss: () -> Unit,
     onRememberDefaultType: ((String) -> Unit)? = null,
     onSavePreferences: ((String, PreferredQuality, AudioDownloadQuality) -> Unit)? = null,
-    onConfirmDownload: (Song, DownloadType, PreferredQuality, AudioDownloadQuality) -> Unit
+    onConfirmDownload: (Song, DownloadType, PreferredQuality, AudioDownloadQuality) -> Unit,
+    onConfirmDownloadWithHeight: ((Song, DownloadType, PreferredQuality, Int?, AudioDownloadQuality) -> Unit)? = null
 ) {
     val initialType = if (settings.defaultDownloadType == "AUDIO_ONLY") {
         DownloadType.AUDIO_ONLY
@@ -80,9 +85,61 @@ fun DownloadDialog(
     }
     var selectedType by remember(song.id) { mutableStateOf(initialType) }
     var selectedVideoQuality by remember(song.id) { mutableStateOf(settings.downloadQuality) }
+    var selectedHeightPx by remember(song.id) {
+        mutableStateOf<Int?>(
+            if (settings.downloadQuality != PreferredQuality.AUTO) settings.downloadQuality.maxHeightPx else null
+        )
+    }
     var selectedAudioQuality by remember(song.id) { mutableStateOf(settings.audioDownloadQuality) }
     var rememberAlways by remember(song.id, settings.defaultDownloadType) {
         mutableStateOf(settings.defaultDownloadType != "ASK")
+    }
+    var availableQualities by remember(song.id) { mutableStateOf<List<AvailableDownloadQuality>>(emptyList()) }
+    var isLoadingQualities by remember(song.id) { mutableStateOf(false) }
+
+    val sourceUrlForProbe = song.externalUrl?.takeIf { it.isNotBlank() }
+        ?: if (song.youtubeVideoId.isNotBlank()) "https://www.youtube.com/watch?v=${song.youtubeVideoId}" else ""
+
+    LaunchedEffect(song.id, song.youtubeVideoId, sourceUrlForProbe) {
+        if (sourceUrlForProbe.isBlank() && song.youtubeVideoId.isBlank()) {
+            availableQualities = emptyList()
+            isLoadingQualities = false
+            return@LaunchedEffect
+        }
+        isLoadingQualities = true
+        val fetched = runCatching {
+            MediaStreamResolver.fetchAvailableDownloadQualities(
+                sourceUrl = sourceUrlForProbe,
+                videoIdHint = song.youtubeVideoId
+            )
+        }.getOrDefault(emptyList())
+        availableQualities = fetched
+        isLoadingQualities = false
+        if (fetched.isNotEmpty()) {
+            val desiredH = selectedHeightPx ?: settings.downloadQuality.maxHeightPx
+            val exact = fetched.firstOrNull { it.heightPx == desiredH }
+            val matched = exact ?: fetched.minWithOrNull(
+                compareBy<AvailableDownloadQuality> { kotlin.math.abs(it.heightPx - desiredH) }
+                    .thenBy { if (it.heightPx <= desiredH) 0 else 1 }
+            )
+            if (matched != null) {
+                selectedHeightPx = matched.heightPx
+                selectedVideoQuality = matched.quality
+            }
+        }
+    }
+
+    val selectedAvailableEntry = remember(availableQualities, selectedHeightPx) {
+        selectedHeightPx?.let { h -> availableQualities.firstOrNull { it.heightPx == h } }
+    }
+    val videoSubtitleLabel = remember(selectedAvailableEntry, selectedVideoQuality) {
+        when {
+            selectedAvailableEntry != null && selectedAvailableEntry.maxFps > 0 ->
+                "الدقة المختارة: ${selectedAvailableEntry.displayBadge} (أعلى إطارات تلقائياً)"
+            selectedAvailableEntry != null ->
+                "الدقة المختارة: ${selectedAvailableEntry.displayBadge}"
+            else -> "الدقة المختارة: ${selectedVideoQuality.titleArabic}"
+        }
     }
 
     AlertDialog(
@@ -152,13 +209,13 @@ fun DownloadDialog(
                         Spacer(modifier = Modifier.width(8.dp))
                         Column {
                             Text(
-                                text = "فيديو (MP4)",
+                                text = "فيديو (MP4 / WebM أصلي)",
                                 color = YouTubeTextPrimary,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "الدقة المختارة: ${selectedVideoQuality.titleArabic}",
+                                text = videoSubtitleLabel,
                                 color = YouTubeTextSecondary,
                                 fontSize = 11.sp
                             )
@@ -216,65 +273,134 @@ fun DownloadDialog(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // Video Quality Selector
-                Text(
-                    text = "جودة الفيديو:",
-                    color = YouTubeTextPrimary,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                // Video Quality Selector (shows ONLY actually available tiers up to 8K with max FPS!)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = if (availableQualities.isNotEmpty()) {
+                            "الدقات المتاحة لهذا الفيديو:"
+                        } else {
+                            "جودة الفيديو:"
+                        },
+                        color = YouTubeTextPrimary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (isLoadingQualities) {
+                        CircularProgressIndicator(
+                            color = YouTubeRed,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+                if (isLoadingQualities && availableQualities.isEmpty()) {
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = "جارٍ فحص الدقات المتاحة وأعلى معدل إطارات...",
+                        color = YouTubeTextSecondary,
+                        fontSize = 10.5.sp
+                    )
+                }
                 Spacer(modifier = Modifier.height(6.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    PreferredQuality.entries.forEach { quality ->
-                        val selected = selectedVideoQuality == quality
-                        val chipLabel = when (quality) {
-                            PreferredQuality.AUTO -> "تلقائي"
-                            PreferredQuality.HIGH -> "1080p"
-                            PreferredQuality.MEDIUM -> "720p"
-                            PreferredQuality.STANDARD_480 -> "480p"
-                            PreferredQuality.LOW_360 -> "360p"
-                            PreferredQuality.DATA_SAVER -> "توفير 360p"
-                        }
-                        FilterChip(
-                            selected = selected,
-                            onClick = { selectedVideoQuality = quality },
-                            label = {
-                                Text(
-                                    text = chipLabel,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                )
-                            },
-                            leadingIcon = if (selected) {
-                                {
-                                    Icon(
-                                        imageVector = Icons.Default.Check,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(14.dp)
+                    if (availableQualities.isNotEmpty()) {
+                        availableQualities.forEach { option ->
+                            val selected = selectedHeightPx == option.heightPx
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    selectedHeightPx = option.heightPx
+                                    selectedVideoQuality = option.quality
+                                },
+                                label = {
+                                    Text(
+                                        text = option.displayBadge,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                                     )
-                                }
-                            } else null,
-                            border = BorderStroke(
-                                0.8.dp,
-                                if (selected) YouTubeRed else YouTubeBorder
-                            ),
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = YouTubeRed.copy(alpha = 0.22f),
-                                selectedLabelColor = YouTubeRed,
-                                selectedLeadingIconColor = YouTubeRed,
-                                containerColor = YouTubeSurfaceVariant,
-                                labelColor = YouTubeTextPrimary
-                            ),
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 40.dp)
-                                .testTag("download_dialog_video_quality_${quality.name.lowercase()}")
-                        )
+                                },
+                                leadingIcon = if (selected) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                } else null,
+                                border = BorderStroke(
+                                    0.8.dp,
+                                    if (selected) YouTubeRed else YouTubeBorder
+                                ),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = YouTubeRed.copy(alpha = 0.22f),
+                                    selectedLabelColor = YouTubeRed,
+                                    selectedLeadingIconColor = YouTubeRed,
+                                    containerColor = YouTubeSurfaceVariant,
+                                    labelColor = YouTubeTextPrimary
+                                ),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("download_dialog_video_quality_${option.quality.name.lowercase()}")
+                            )
+                        }
+                    } else {
+                        PreferredQuality.downloadTiersDescending.forEach { quality ->
+                            val selected = selectedVideoQuality == quality
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    selectedVideoQuality = quality
+                                    selectedHeightPx = quality.maxHeightPx
+                                },
+                                label = {
+                                    Text(
+                                        text = quality.shortChipLabel,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                },
+                                leadingIcon = if (selected) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                } else null,
+                                border = BorderStroke(
+                                    0.8.dp,
+                                    if (selected) YouTubeRed else YouTubeBorder
+                                ),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = YouTubeRed.copy(alpha = 0.22f),
+                                    selectedLabelColor = YouTubeRed,
+                                    selectedLeadingIconColor = YouTubeRed,
+                                    containerColor = YouTubeSurfaceVariant,
+                                    labelColor = YouTubeTextPrimary
+                                ),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("download_dialog_video_quality_${quality.name.lowercase()}")
+                            )
+                        }
                     }
                 }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "يتم اختيار أعلى معدل إطارات متاح تلقائياً للدقة التي تحددها بدون تغييرها أو خفضها",
+                    color = YouTubeTextSecondary,
+                    fontSize = 10.5.sp,
+                    lineHeight = 14.sp
+                )
 
                 Spacer(modifier = Modifier.height(10.dp))
 
@@ -324,7 +450,7 @@ fun DownloadDialog(
                                 labelColor = YouTubeTextPrimary
                             ),
                             modifier = Modifier
-                                .defaultMinSize(minHeight = 40.dp)
+                                .defaultMinSize(minHeight = 48.dp)
                                 .testTag("download_dialog_audio_quality_${audioQ.name.lowercase()}")
                         )
                     }
@@ -385,7 +511,17 @@ fun DownloadDialog(
                     } else if (!rememberAlways && onRememberDefaultType != null) {
                         onRememberDefaultType("ASK")
                     }
-                    onConfirmDownload(song, selectedType, selectedVideoQuality, selectedAudioQuality)
+                    if (onConfirmDownloadWithHeight != null) {
+                        onConfirmDownloadWithHeight(
+                            song,
+                            selectedType,
+                            selectedVideoQuality,
+                            if (selectedType == DownloadType.FULL_VIDEO) selectedHeightPx ?: selectedVideoQuality.maxHeightPx else null,
+                            selectedAudioQuality
+                        )
+                    } else {
+                        onConfirmDownload(song, selectedType, selectedVideoQuality, selectedAudioQuality)
+                    }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = YouTubeRed),
                 modifier = Modifier

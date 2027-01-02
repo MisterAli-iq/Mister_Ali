@@ -808,7 +808,7 @@ fun SettingsScreen(
                         summaryChips = listOf(
                             (if (settings.litePerformanceMode) "أداء خفيف" else "أداء قياسي") to Color(0xFF10B981),
                             settings.videoFrameRatePreference.labelArabic to Color(0xFF0EA5E9),
-                            (if (settings.highRefreshRateUiEnabled) "90/120Hz" else "60Hz") to Color(0xFF8B5CF6)
+                            (if (settings.highRefreshRateUiEnabled) "90/120/144Hz" else "60Hz") to Color(0xFF8B5CF6)
                         ),
                         customTheme = customTheme,
                         isExpanded = expandedSection == SettingsAccordionSection.PRO_PERFORMANCE || normalizedQuery.isNotBlank(),

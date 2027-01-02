@@ -111,8 +111,13 @@ object DevicePerformanceProfile {
         return when (pref) {
             com.example.model.VideoFrameRatePreference.STABLE_30 -> 30
             com.example.model.VideoFrameRatePreference.SMOOTH_60 -> 60
-            com.example.model.VideoFrameRatePreference.AUTO -> {
-                if (liteMode || tier == PerformanceTier.LOW_END) 30 else 60
+            com.example.model.VideoFrameRatePreference.SMOOTH_90 -> 90
+            com.example.model.VideoFrameRatePreference.SMOOTH_120 -> 120
+            com.example.model.VideoFrameRatePreference.ULTRA_144 -> 144
+            com.example.model.VideoFrameRatePreference.AUTO -> when {
+                liteMode || tier == PerformanceTier.LOW_END -> 30
+                tier == PerformanceTier.HIGH_END -> 144
+                else -> 60
             }
         }
     }
@@ -124,7 +129,10 @@ object DevicePerformanceProfile {
     ): Boolean {
         return when (pref) {
             com.example.model.VideoFrameRatePreference.STABLE_30 -> false
-            com.example.model.VideoFrameRatePreference.SMOOTH_60 -> true
+            com.example.model.VideoFrameRatePreference.SMOOTH_60,
+            com.example.model.VideoFrameRatePreference.SMOOTH_90,
+            com.example.model.VideoFrameRatePreference.SMOOTH_120,
+            com.example.model.VideoFrameRatePreference.ULTRA_144 -> true
             com.example.model.VideoFrameRatePreference.AUTO -> !liteMode && tier == PerformanceTier.HIGH_END
         }
     }

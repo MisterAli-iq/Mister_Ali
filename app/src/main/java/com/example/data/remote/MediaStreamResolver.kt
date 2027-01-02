@@ -80,11 +80,28 @@ data class ResolvedStreamResult(
     val errorMessage: String? = null,
     val pairedAudioUrl: String? = null,
     val actualHeightPx: Int = 0,
+    val actualFps: Int = 0,
     val availableQualityHeights: List<Int> = emptyList(),
     val supportsAdaptiveSwitch: Boolean = false,
     val isUpcomingPremiere: Boolean = false,
     val premiereStartTimeMs: Long = 0L,
     val premiereMessage: String? = null
+)
+
+data class AvailableDownloadQuality(
+    val heightPx: Int,
+    val maxFps: Int,
+    val quality: PreferredQuality,
+    val displayBadge: String = PreferredQuality.formatHeightWithFpsBadge(heightPx, maxFps)
+)
+
+data class HlsMasterVariant(
+    val heightPx: Int,
+    val frameRate: Float,
+    val bandwidth: Long,
+    val codecWeight: Int,
+    val audioGroupId: String,
+    val uri: String
 )
 
 enum class DownloadTargetMode {
@@ -777,17 +794,17 @@ object MediaStreamResolver {
             }
         }
 
-        // Full adaptive resolution (bypassing partial cached progressive entries) up to 2160p so every
+        // Full adaptive resolution (bypassing partial cached progressive entries) up to 4320p (8K) so every
         // real adaptive & HLS quality tier is discovered and stored in the catalog.
         val resolved = withTimeoutOrNull(9_000L) {
             resolvePlayableStream(
                 sourceUrl = sourceUrl.ifBlank { "https://www.youtube.com/watch?v=$videoId" },
                 videoIdHint = videoId,
-                preferredQuality = PreferredQuality.HIGH,
+                preferredQuality = PreferredQuality.ULTRA_8K,
                 bypassCache = true,
                 verifyNetworkStream = false,
                 requireVideoTrack = true,
-                targetHeightPx = 2160,
+                targetHeightPx = 4320,
                 preferProgressiveSafe = false
             )
         }
@@ -798,6 +815,122 @@ object MediaStreamResolver {
             .filter { it >= 144 }
             .distinct()
             .sortedDescending()
+    }
+
+    internal fun buildAvailableDownloadQualitiesFromPools(
+        progressive: List<StreamFormatCandidate>,
+        adaptiveVideo: List<StreamFormatCandidate>,
+        audio: List<StreamFormatCandidate>,
+        hlsVariants: List<HlsMasterVariant> = emptyList(),
+        allowAv1: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+    ): List<AvailableDownloadQuality> {
+        val standardSet = PreferredQuality.standardDownloadHeightsDescending.toSet()
+        val maxFpsByHeight = mutableMapOf<Int, Int>()
+
+        fun recordHeightFps(rawHeight: Int, rawFps: Int) {
+            val snapped = snapStandardHeight(rawHeight)
+            if (snapped !in standardSet) return
+            val existing = maxFpsByHeight[snapped] ?: 0
+            val cleanFps = rawFps.coerceIn(0, 240)
+            if (!maxFpsByHeight.containsKey(snapped) || cleanFps > existing) {
+                maxFpsByHeight[snapped] = cleanFps
+            }
+        }
+
+        progressive.forEach { cand ->
+            val h = cand.heightPx.takeIf { it >= 144 }
+                ?: normalizeResolutionHeight(cand.widthPx, cand.heightPx)
+            if (h >= 144) recordHeightFps(h, cand.fps)
+        }
+        if (audio.isNotEmpty()) {
+            val hasMp4Audio = audio.any { isMp4AudioCandidate(it) }
+            val hasWebmAudio = audio.any { isWebmAudioCandidate(it) }
+            adaptiveVideo.forEach { cand ->
+                val mime = cand.mimeType.lowercase()
+                val hint = cand.codecHint.lowercase()
+                val isAv1 = hint.contains("av01") || mime.contains("av01")
+                if (isAv1 && !allowAv1) return@forEach
+                val isWebm = mime.contains("webm") || hint.contains("vp9") || hint.contains("vp09") || hint.contains("vp8")
+                val compatible = if (isWebm) hasWebmAudio else hasMp4Audio
+                if (!compatible) return@forEach
+                val h = cand.heightPx.takeIf { it >= 144 }
+                    ?: normalizeResolutionHeight(cand.widthPx, cand.heightPx)
+                if (h >= 144) recordHeightFps(h, cand.fps)
+            }
+        }
+        hlsVariants.forEach { variant ->
+            val fpsInt = if (variant.frameRate > 0f) kotlin.math.round(variant.frameRate).toInt() else 0
+            recordHeightFps(variant.heightPx, fpsInt)
+        }
+
+        return PreferredQuality.standardDownloadHeightsDescending
+            .filter { maxFpsByHeight.containsKey(it) }
+            .map { h ->
+                val fps = maxFpsByHeight[h] ?: 0
+                AvailableDownloadQuality(
+                    heightPx = h,
+                    maxFps = fps,
+                    quality = PreferredQuality.fromHeightPx(h),
+                    displayBadge = PreferredQuality.formatHeightWithFpsBadge(h, fps)
+                )
+            }
+    }
+
+    /**
+     * Fetches the real available download resolutions (144p..8K/4320p) and the highest available FPS
+     * for each resolution for a specific video. Returns ONLY tiers that actually exist for that video.
+     */
+    suspend fun fetchAvailableDownloadQualities(
+        sourceUrl: String,
+        videoIdHint: String = "",
+        forceRefresh: Boolean = false
+    ): List<AvailableDownloadQuality> = withContext(Dispatchers.IO) {
+        val videoId = extractYouTubeId(sourceUrl).ifBlank { videoIdHint.trim() }
+        if (videoId.isBlank()) return@withContext emptyList()
+        val catalogKey = videoId.lowercase()
+
+        if (forceRefresh || videoFormatCatalogCache[catalogKey] == null) {
+            withTimeoutOrNull(9_500L) {
+                resolvePlayableStream(
+                    sourceUrl = sourceUrl.ifBlank { "https://www.youtube.com/watch?v=$videoId" },
+                    videoIdHint = videoId,
+                    preferredQuality = PreferredQuality.ULTRA_8K,
+                    bypassCache = forceRefresh,
+                    verifyNetworkStream = false,
+                    requireVideoTrack = true,
+                    targetHeightPx = 4320,
+                    preferProgressiveSafe = false,
+                    downloadMode = DownloadTargetMode.NONE
+                )
+            }
+        }
+
+        val catalog = videoFormatCatalogCache[catalogKey]
+        val hlsVariants = mutableListOf<HlsMasterVariant>()
+        val hlsUrlStr = catalog?.hlsUrl?.url
+        if (!hlsUrlStr.isNullOrBlank()) {
+            val manifestText = runCatching {
+                val req = Request.Builder()
+                    .url(hlsUrlStr)
+                    .get()
+                    .apply { catalog.headers.forEach { (k, v) -> header(k, v) } }
+                    .build()
+                probeClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) resp.peekBody(131_072).string() else ""
+                }
+            }.getOrDefault("")
+            if (manifestText.isNotBlank()) {
+                hlsVariants += parseHlsMasterVariantsWithFps(manifestText, hlsUrlStr)
+            }
+        }
+
+        if (catalog == null && hlsVariants.isEmpty()) return@withContext emptyList()
+        return@withContext buildAvailableDownloadQualitiesFromPools(
+            progressive = catalog?.progressiveCandidates.orEmpty(),
+            adaptiveVideo = catalog?.adaptiveVideoCandidates.orEmpty(),
+            audio = catalog?.audioCandidates.orEmpty(),
+            hlsVariants = hlsVariants
+        )
     }
 
     /**
@@ -1233,7 +1366,7 @@ object MediaStreamResolver {
         ) {
             return primary
         }
-        // Before downgrading quality, try a fresh bypassCache pass at the EXACT requested quality
+        // Before giving up, try a fresh bypassCache pass at the EXACT requested resolution (NEVER downgrade!)
         if (!bypassCache && !isAudioOnly && effectiveTargetHeight != null) {
             val freshSameQuality = resolvePlayableStream(
                 sourceUrl = sourceUrl,
@@ -1257,23 +1390,23 @@ object MediaStreamResolver {
                 return freshSameQuality
             }
         }
-        // Automatic safe progressive fallback pass for downloads when primary pass yielded no direct non-HLS link
-        val progressiveFallback = resolvePlayableStream(
+        // Alternative progressive pass strictly locked to the SAME chosen resolution (NEVER downgrade to 360p!)
+        val sameQualityAltFallback = resolvePlayableStream(
             sourceUrl = sourceUrl,
             videoIdHint = videoIdHint,
-            preferredQuality = if (isAudioOnly) preferredQuality else PreferredQuality.LOW_360,
+            preferredQuality = preferredQuality,
             bypassCache = true,
             verifyNetworkStream = true,
             requireVideoTrack = !isAudioOnly,
             audioDownloadQuality = audioDownloadQuality,
-            targetHeightPx = if (isAudioOnly) null else 360,
-            preferProgressiveSafe = true,
+            targetHeightPx = effectiveTargetHeight,
+            preferProgressiveSafe = preferProgressiveSafe || effectiveTargetHeight == null || effectiveTargetHeight <= 720,
             downloadMode = mode
         )
         val fallbackUrl = if (isAudioOnly) {
-            progressiveFallback.downloadAudioUrl ?: progressiveFallback.streamUrl
+            sameQualityAltFallback.downloadAudioUrl ?: sameQualityAltFallback.streamUrl
         } else {
-            progressiveFallback.downloadVideoUrl ?: progressiveFallback.streamUrl
+            sameQualityAltFallback.downloadVideoUrl ?: sameQualityAltFallback.streamUrl
         }
         if (!fallbackUrl.isNullOrBlank() &&
             isDirectMediaUri(fallbackUrl) &&
@@ -1281,7 +1414,7 @@ object MediaStreamResolver {
             !isStreamUrlExpired(fallbackUrl) &&
             !isStreamUrlFailed(fallbackUrl)
         ) {
-            return progressiveFallback
+            return sameQualityAltFallback
         }
         // Headless WebView rescue on real Android devices if direct InnerTube calls were bot-challenged
         val ytId = extractYouTubeId(sourceUrl).ifBlank { videoIdHint.trim() }
@@ -1305,9 +1438,9 @@ object MediaStreamResolver {
                         isShortHint = sourceUrl.contains("/shorts/", ignoreCase = true),
                         streamingData = parsedSd,
                         headers = webExtracted.requestHeaders,
-                        title = primary.title ?: progressiveFallback.title,
-                        author = primary.channelName ?: progressiveFallback.channelName,
-                        durationSec = primary.durationSeconds.takeIf { it > 0 } ?: progressiveFallback.durationSeconds,
+                        title = primary.title ?: sameQualityAltFallback.title,
+                        author = primary.channelName ?: sameQualityAltFallback.channelName,
+                        durationSec = primary.durationSeconds.takeIf { it > 0 } ?: sameQualityAltFallback.durationSeconds,
                         clientTag = "headless_web",
                         preferredQuality = preferredQuality,
                         targetHeightPx = effectiveTargetHeight,
@@ -1323,7 +1456,10 @@ object MediaStreamResolver {
                     } else {
                         webPicked?.downloadVideoUrl ?: webPicked?.streamUrl
                     }
+                    val matchesLockedHeight = effectiveTargetHeight == null ||
+                        webPicked?.actualHeightPx?.let { it > 0 && snapStandardHeight(it) == snapStandardHeight(effectiveTargetHeight) } == true
                     if (webPicked != null && !pickedUrl.isNullOrBlank() &&
+                        matchesLockedHeight &&
                         isDirectMediaUri(pickedUrl) && !isHlsStreamUrl(pickedUrl)
                     ) {
                         return webPicked
@@ -1332,7 +1468,7 @@ object MediaStreamResolver {
                 val directMuxed = webExtracted.directMuxedOrHlsUrl?.takeIf {
                     isDirectMediaUri(it) && !isHlsStreamUrl(it) && !isStreamUrlExpired(it)
                 }
-                if (!isAudioOnly && directMuxed != null) {
+                if (!isAudioOnly && directMuxed != null && effectiveTargetHeight == null) {
                     return ResolvedStreamResult(
                         streamUrl = directMuxed,
                         downloadVideoUrl = directMuxed,
@@ -1340,10 +1476,10 @@ object MediaStreamResolver {
                         selectedQualityLabel = preferredQuality.titleArabic,
                         pageUrl = sourceUrl.ifBlank { buildMobileYouTubeWatchUrl(ytId) },
                         requestHeaders = webExtracted.requestHeaders,
-                        title = primary.title ?: progressiveFallback.title,
+                        title = primary.title ?: sameQualityAltFallback.title,
                         thumbnailUrl = "https://i.ytimg.com/vi/$ytId/hqdefault.jpg",
                         platformLabel = "يوتيوب",
-                        channelName = primary.channelName ?: progressiveFallback.channelName,
+                        channelName = primary.channelName ?: sameQualityAltFallback.channelName,
                         isDirectVerified = false
                     )
                 }
@@ -1356,10 +1492,10 @@ object MediaStreamResolver {
                         selectedQualityLabel = audioDownloadQuality.titleArabic,
                         pageUrl = sourceUrl.ifBlank { buildMobileYouTubeWatchUrl(ytId) },
                         requestHeaders = webExtracted.requestHeaders,
-                        title = primary.title ?: progressiveFallback.title,
+                        title = primary.title ?: sameQualityAltFallback.title,
                         thumbnailUrl = "https://i.ytimg.com/vi/$ytId/hqdefault.jpg",
                         platformLabel = "يوتيوب",
-                        channelName = primary.channelName ?: progressiveFallback.channelName,
+                        channelName = primary.channelName ?: sameQualityAltFallback.channelName,
                         isDirectVerified = false
                     )
                 }
@@ -1376,25 +1512,26 @@ object MediaStreamResolver {
                         selectedQualityLabel = preferredQuality.titleArabic,
                         pageUrl = sourceUrl.ifBlank { buildMobileYouTubeWatchUrl(ytId) },
                         requestHeaders = webExtracted.requestHeaders,
-                        title = primary.title ?: progressiveFallback.title,
+                        title = primary.title ?: sameQualityAltFallback.title,
                         thumbnailUrl = "https://i.ytimg.com/vi/$ytId/hqdefault.jpg",
                         platformLabel = "يوتيوب",
-                        channelName = primary.channelName ?: progressiveFallback.channelName,
+                        channelName = primary.channelName ?: sameQualityAltFallback.channelName,
                         isDirectVerified = false
                     )
                 }
             }
         }
-        // Final fast unverified fallback in case verification probes timed out on a slow network
+        // Final fast unverified pass at the SAME chosen resolution (NEVER downgrade to 360p!)
         return resolvePlayableStream(
             sourceUrl = sourceUrl,
             videoIdHint = videoIdHint,
-            preferredQuality = if (isAudioOnly) preferredQuality else PreferredQuality.LOW_360,
+            preferredQuality = preferredQuality,
             bypassCache = true,
             verifyNetworkStream = false,
             requireVideoTrack = !isAudioOnly,
             audioDownloadQuality = audioDownloadQuality,
-            preferProgressiveSafe = true,
+            targetHeightPx = effectiveTargetHeight,
+            preferProgressiveSafe = false,
             downloadMode = mode
         )
     }
@@ -1888,6 +2025,7 @@ object MediaStreamResolver {
     internal fun snapStandardHeight(rawHeight: Int): Int {
         if (rawHeight <= 0) return 0
         return when (rawHeight) {
+            in 4200..4450 -> 4320
             in 2100..2200 -> 2160
             in 1400..1480 -> 1440
             in 1040..1120 -> 1080
@@ -1919,6 +2057,56 @@ object MediaStreamResolver {
         return 0
     }
 
+    internal fun parseHlsMasterVariantsWithFps(manifestText: String, baseUrl: String = ""): List<HlsMasterVariant> {
+        if (manifestText.isBlank() || !manifestText.contains("#EXT-X-STREAM-INF", ignoreCase = true)) {
+            return emptyList()
+        }
+        val lines = manifestText.lineSequence().map { it.trim() }.toList()
+        val variants = mutableListOf<HlsMasterVariant>()
+        val resRegex = Regex("""RESOLUTION\s*=\s*(\d{2,5})\s*[x×]\s*(\d{2,5})""", RegexOption.IGNORE_CASE)
+        val fpsRegex = Regex("""FRAME-RATE\s*=\s*([\d.]+)""", RegexOption.IGNORE_CASE)
+        val bwRegex = Regex("""BANDWIDTH\s*=\s*(\d+)""", RegexOption.IGNORE_CASE)
+        val codecsRegex = Regex("""CODECS="([^"]+)"""", RegexOption.IGNORE_CASE)
+        val audioRegex = Regex("""AUDIO="([^"]+)"""", RegexOption.IGNORE_CASE)
+
+        for (i in lines.indices) {
+            val line = lines[i]
+            if (!line.startsWith("#EXT-X-STREAM-INF", ignoreCase = true)) continue
+            val resMatch = resRegex.find(line)
+            val h = if (resMatch != null) {
+                val w = resMatch.groupValues[1].toIntOrNull() ?: 0
+                val ht = resMatch.groupValues[2].toIntOrNull() ?: 0
+                normalizeResolutionHeight(widthPx = w, heightPx = ht)
+                    .takeIf { it >= 144 } ?: if (w > 0 && ht > 0) snapStandardHeight(minOf(w, ht)) else 0
+            } else 0
+            if (h < 144) continue
+            val frameRate = fpsRegex.find(line)?.groupValues?.getOrNull(1)?.toFloatOrNull()?.takeIf { it > 0f } ?: 0f
+            val bw = bwRegex.find(line)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+            val codecs = codecsRegex.find(line)?.groupValues?.getOrNull(1)?.lowercase().orEmpty()
+            val audioGroup = audioRegex.find(line)?.groupValues?.getOrNull(1).orEmpty()
+            val codecWeight = when {
+                codecs.contains("avc1") || codecs.contains("avc3") -> 10
+                codecs.contains("hvc1") || codecs.contains("hev1") -> 7
+                codecs.contains("vp09") || codecs.contains("vp9") -> 5
+                codecs.contains("av01") -> 1
+                else -> 6
+            }
+            val nextUri = lines.drop(i + 1).firstOrNull { it.isNotEmpty() && !it.startsWith("#") }.orEmpty()
+            val resolvedUri = if (baseUrl.isNotBlank() && nextUri.isNotBlank()) {
+                runCatching { java.net.URI(baseUrl).resolve(nextUri).toString() }.getOrDefault(nextUri)
+            } else nextUri
+            variants += HlsMasterVariant(
+                heightPx = h,
+                frameRate = frameRate,
+                bandwidth = bw,
+                codecWeight = codecWeight,
+                audioGroupId = audioGroup,
+                uri = resolvedUri
+            )
+        }
+        return variants
+    }
+
     internal fun parseHlsMasterHeights(manifestText: String): List<Int> {
         if (manifestText.isBlank()) return emptyList()
         val resRegex = Regex("""RESOLUTION\s*=\s*(\d{2,5})\s*[x×]\s*(\d{2,5})""", RegexOption.IGNORE_CASE)
@@ -1935,6 +2123,7 @@ object MediaStreamResolver {
     }
 
     fun formatQualityHeightLabel(heightPx: Int): String = when {
+        heightPx >= 4000 -> "4320p (8K فائقة جداً)"
         heightPx >= 2160 -> "2160p (4K فائقة الدقة)"
         heightPx >= 1440 -> "1440p (2K عالية جداً)"
         heightPx >= 1080 -> "1080p (Full HD)"
@@ -1948,6 +2137,7 @@ object MediaStreamResolver {
     }
 
     fun formatShortQualityBadge(heightPx: Int): String = when {
+        heightPx >= 4000 -> "8K"
         heightPx >= 2160 -> "4K"
         heightPx >= 1440 -> "2K"
         heightPx > 0 -> "${heightPx}p"
@@ -2366,24 +2556,38 @@ object MediaStreamResolver {
     private fun rankVideoCandidatesForQuality(
         candidates: List<StreamFormatCandidate>,
         maxHeightPx: Int,
-        startFromLowest: Boolean = false
+        startFromLowest: Boolean = false,
+        alwaysPreferHighestFps: Boolean = false
     ): List<StreamFormatCandidate> {
         if (candidates.isEmpty()) return emptyList()
         val rated = candidates.filter { it.heightPx > 0 }
         val unrated = candidates.filter { it.heightPx <= 0 }
+        if (alwaysPreferHighestFps) {
+            // For downloads: NEVER apply Lite-Mode playback FPS caps! Always pick exact requested height + HIGHEST available FPS!
+            val rankedDownload = rated.sortedWith(
+                compareBy<StreamFormatCandidate> { kotlin.math.abs(it.heightPx - maxHeightPx) }
+                    .thenBy { if (it.heightPx <= maxHeightPx) 0 else 1 }
+                    .thenByDescending { it.fps }
+                    .thenBy { if (isHdrVideoCodec(it.codecHint)) 1 else 0 }
+                    .thenByDescending { codecCompatWeight(it) }
+                    .thenByDescending { it.bitrateBps }
+            )
+            return rankedDownload + unrated
+        }
         val effectiveMaxFps = com.example.data.cache.DevicePerformanceProfile.resolveEffectiveMaxVideoFps()
         val preferHighFps = com.example.data.cache.DevicePerformanceProfile.shouldPreferHighFpsStreams()
         fun fpsPenalty(candidate: StreamFormatCandidate): Int {
             val f = candidate.fps
             if (f <= 0) return 0
-            return if (effectiveMaxFps <= 30 && f > 35) 1 else 0
+            return if (effectiveMaxFps > 0 && f > effectiveMaxFps + 5) 1 else 0
         }
         fun fpsPreferenceScore(candidate: StreamFormatCandidate): Int {
             val f = candidate.fps
             if (f <= 0) return 0
             return when {
-                effectiveMaxFps <= 30 -> if (f <= 35) 2 else 0
-                preferHighFps -> if (f >= 48) 2 else 1
+                effectiveMaxFps > 0 && f > effectiveMaxFps + 5 -> 0
+                effectiveMaxFps <= 30 -> if (f <= 35) 35 else 0
+                preferHighFps -> f
                 else -> 1
             }
         }
@@ -2763,8 +2967,19 @@ object MediaStreamResolver {
             targetHeightPx?.takeIf { it > 0 } ?: preferredQuality.maxHeightPx
         }
 
-        val rankedProgressive = rankVideoCandidatesForQuality(playableProgressive, desiredHeightPx, isAutoStartFromLowest)
-        val rankedAdaptiveVideo = rankVideoCandidatesForQuality(playableAdaptive, desiredHeightPx, isAutoStartFromLowest)
+        val isVideoDownload = downloadMode == DownloadTargetMode.VIDEO_MUXED
+        val rankedProgressive = rankVideoCandidatesForQuality(
+            candidates = playableProgressive,
+            maxHeightPx = desiredHeightPx,
+            startFromLowest = isAutoStartFromLowest,
+            alwaysPreferHighestFps = isVideoDownload
+        )
+        val rankedAdaptiveVideo = rankVideoCandidatesForQuality(
+            candidates = playableAdaptive,
+            maxHeightPx = desiredHeightPx,
+            startFromLowest = isAutoStartFromLowest,
+            alwaysPreferHighestFps = isVideoDownload
+        )
         val chosenVideo = rankedProgressive.firstOrNull()
         val chosenAudio = selectBestAudioCandidate(
             candidates = audioCandidates,
@@ -2829,6 +3044,7 @@ object MediaStreamResolver {
                 isDirectVerified = true,
                 pairedAudioUrl = pairedAudioUrl,
                 actualHeightPx = effectiveActualHeight,
+                actualFps = pickedCandidate.fps.coerceAtLeast(0),
                 availableQualityHeights = finalHeights,
                 supportsAdaptiveSwitch = isHls && finalHeights.size > 1
             )
@@ -2845,8 +3061,8 @@ object MediaStreamResolver {
             val newDirectPlayableHeights = (playableProgressive.map { it.heightPx } + adaptivePlayableHeights + hlsHeights)
                 .filter { it >= 144 }
                 .distinct()
-            val existingDirectPlayableHeights = if (existingValid) {
-                (existing!!.progressiveCandidates.map { it.heightPx } +
+            val existingDirectPlayableHeights = if (existingValid && existing != null) {
+                (existing.progressiveCandidates.map { it.heightPx } +
                     (if (existing.audioCandidates.isNotEmpty()) existing.adaptiveVideoCandidates.map { it.heightPx } else emptyList()) +
                     existing.hlsHeights)
                     .filter { it >= 144 }
@@ -2857,9 +3073,9 @@ object MediaStreamResolver {
                 .distinct()
                 .sortedDescending()
             // Preserve a richer unexpired catalog rather than overwriting it with a sparse 360p-only fallback response
-            if (existingValid &&
+            if (existingValid && existing != null &&
                 existingDirectPlayableHeights.size > newDirectPlayableHeights.size &&
-                existing!!.clientTag != clientTag
+                existing.clientTag != clientTag
             ) {
                 videoFormatCatalogCache[catalogKey] = existing.copy(
                     hlsHeights = (existing.hlsHeights + hlsHeights).filter { it >= 144 }.distinct().sortedDescending(),
@@ -3036,50 +3252,15 @@ object MediaStreamResolver {
             return null
         }
 
-        // Dedicated Download Full-Video Mode: strictly non-HLS with MATCHED-CONTAINER pairing so MediaMuxer NEVER fails:
-        // 1) Exact-match or safe progressive MP4
-        // 2) MP4 H.264/HEVC (non-AV1) video + MP4/AAC audio -> MUXER_OUTPUT_MPEG_4 (.mp4)
-        // 3) WebM VP9/VP8 (non-AV1) video + WebM Opus/Vorbis audio -> MUXER_OUTPUT_WEBM (.webm) for 1440p/2160p/60fps/WebM-only videos
-        // 4) Progressive MP4 fallback
-        // 5) MP4 AV1 + MP4/AAC audio on API 29+ only
+        // Dedicated Download Full-Video Mode: strictly non-HLS with MATCHED-CONTAINER pairing and
+        // ALWAYS highest available FPS at the user's chosen resolution (NEVER silently downgraded):
         if (downloadMode == DownloadTargetMode.VIDEO_MUXED) {
-            val wantMuxedFirst = preferProgressiveSafe ||
-                (bestProg != null && bestProgH == desiredHeightPx)
-            if (wantMuxedFirst && rankedProgressive.isNotEmpty()) {
-                pickFirstVerifiedCandidate(
-                    candidates = rankedProgressive.take(4).map { it to false },
-                    headers = headers,
-                    verifyNetworkStream = verifyNetworkStream,
-                    maxConsecutiveRejections = 4,
-                    onNetworkTimeoutCandidate = { safeCand, _ ->
-                        recordStreamClientTag(safeCand.url, videoId, clientTag)
-                        onUnverifiedFallback?.invoke(
-                            buildResult(
-                                pickedCandidate = safeCand,
-                                isHls = false,
-                                pairedAudioUrl = null,
-                                downloadFallbackVideo = safeCand
-                            ),
-                            true
-                        )
-                    }
-                )?.let { pick ->
-                    recordStreamClientTag(pick.candidate.url, videoId, clientTag)
-                    storeFormatCatalog(emptyList())
-                    return buildResult(
-                        pickedCandidate = pick.candidate,
-                        isHls = false,
-                        pairedAudioUrl = null,
-                        downloadFallbackVideo = pick.candidate
-                    )
-                }
-            }
-
             fun rankForDownloadHeight(pool: List<StreamFormatCandidate>): List<StreamFormatCandidate> {
                 return pool.sortedWith(
                     compareBy<StreamFormatCandidate>(
                         { kotlin.math.abs(it.heightPx - desiredHeightPx) },
                         { if (it.heightPx <= desiredHeightPx) 0 else 1 },
+                        { -it.fps },
                         { if (isHdrVideoCodec(it.codecHint)) 1 else 0 },
                         { -codecCompatWeight(it) },
                         { -it.bitrateBps }
@@ -3158,26 +3339,39 @@ object MediaStreamResolver {
                         !hint.contains("av01")
                 }
             )
+            val mp4Av1Videos = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && mp4Audios.isNotEmpty()) {
+                rankForDownloadHeight(
+                    rankedAdaptiveVideo.filter {
+                        it.mimeType.contains("mp4", ignoreCase = true) && it.codecHint.contains("av01", ignoreCase = true)
+                    }
+                )
+            } else emptyList()
 
-            // If user requested an exact height that ONLY exists in WebM VP9 (e.g. 1440p / 2160p / 60fps),
-            // prefer the exact-height WebM+Opus pair over a lower-resolution MP4!
-            val mp4HasExact = mp4NonAv1Videos.any { it.heightPx == desiredHeightPx } && mp4Audios.isNotEmpty()
-            val webmHasExact = webmNonAv1Videos.any { it.heightPx == desiredHeightPx } && webmAudios.isNotEmpty()
+            val exactProgCandidates = rankForDownloadHeight(
+                rankedProgressive.filter { it.heightPx == desiredHeightPx }
+            )
+            val bestExactProg = exactProgCandidates.firstOrNull()
+            val bestExactMp4Fps = if (mp4Audios.isNotEmpty()) {
+                mp4NonAv1Videos.filter { it.heightPx == desiredHeightPx }.maxOfOrNull { it.fps } ?: -1
+            } else -1
+            val bestExactWebmFps = if (webmAudios.isNotEmpty()) {
+                webmNonAv1Videos.filter { it.heightPx == desiredHeightPx }.maxOfOrNull { it.fps } ?: -1
+            } else -1
+            val bestExactAv1Fps = if (mp4Audios.isNotEmpty()) {
+                mp4Av1Videos.filter { it.heightPx == desiredHeightPx }.maxOfOrNull { it.fps } ?: -1
+            } else -1
+            val maxExactAdaptiveFps = maxOf(bestExactMp4Fps, bestExactWebmFps, bestExactAv1Fps)
 
-            if (!mp4HasExact && webmHasExact) {
-                tryMatchedAdaptiveDownloadPair(webmNonAv1Videos, webmAudios, preferUnverified = true)?.let { return it }
-            }
+            // Only prefer progressive MP4 first if it matches exact requested height AND its FPS is >= highest adaptive FPS!
+            val progMatchesAndKeepsMaxFps = bestExactProg != null &&
+                (maxExactAdaptiveFps <= 0 || bestExactProg.fps >= maxExactAdaptiveFps)
+            val safeProgPool = if (exactProgCandidates.isNotEmpty()) exactProgCandidates else emptyList()
 
-            // Tier 1: MP4 H.264/HEVC (non-AV1) + MP4/AAC audio (universal MP4 muxing)
-            tryMatchedAdaptiveDownloadPair(mp4NonAv1Videos, mp4Audios, preferUnverified = true)?.let { return it }
-
-            // Tier 2: WebM VP9/VP8 + WebM Opus/Vorbis (clean WebM muxing for VP9-only qualities)
-            tryMatchedAdaptiveDownloadPair(webmNonAv1Videos, webmAudios, preferUnverified = false)?.let { return it }
-
-            // Tier 3: Fallback to verified muxed progressive MP4 when !wantMuxedFirst
-            if (!wantMuxedFirst && rankedProgressive.isNotEmpty()) {
+            if ((preferProgressiveSafe && safeProgPool.isNotEmpty() && progMatchesAndKeepsMaxFps) ||
+                (progMatchesAndKeepsMaxFps && !preferProgressiveSafe)
+            ) {
                 pickFirstVerifiedCandidate(
-                    candidates = rankedProgressive.take(4).map { it to false },
+                    candidates = safeProgPool.take(4).map { it to false },
                     headers = headers,
                     verifyNetworkStream = verifyNetworkStream,
                     maxConsecutiveRejections = 4,
@@ -3205,14 +3399,86 @@ object MediaStreamResolver {
                 }
             }
 
-            // Tier 4: MP4 AV1 + MP4/AAC audio ONLY when API >= 29 (MediaMuxer MP4 AV1 support) — never mix containers!
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && mp4Audios.isNotEmpty()) {
-                val mp4Av1Videos = rankForDownloadHeight(
-                    rankedAdaptiveVideo.filter {
-                        it.mimeType.contains("mp4", ignoreCase = true) && it.codecHint.contains("av01", ignoreCase = true)
-                    }
+            // Order adaptive compatible pools by EXACT height match FIRST, then HIGHEST FPS at that height!
+            // This ensures e.g. 1080p60 WebM VP9 ALWAYS beats 1080p30 MP4 H.264, and 8K60/4K60 are never dropped.
+            data class AdaptivePoolChoice(
+                val label: String,
+                val videos: List<StreamFormatCandidate>,
+                val audios: List<StreamFormatCandidate>,
+                val bestExactFps: Int,
+                val hasExact: Boolean,
+                val priorityTier: Int
+            )
+            val orderedPools = listOf(
+                AdaptivePoolChoice(
+                    label = "mp4_h264",
+                    videos = mp4NonAv1Videos,
+                    audios = mp4Audios,
+                    bestExactFps = bestExactMp4Fps,
+                    hasExact = bestExactMp4Fps >= 0,
+                    priorityTier = 3
+                ),
+                AdaptivePoolChoice(
+                    label = "webm_vp9",
+                    videos = webmNonAv1Videos,
+                    audios = webmAudios,
+                    bestExactFps = bestExactWebmFps,
+                    hasExact = bestExactWebmFps >= 0,
+                    priorityTier = 2
+                ),
+                AdaptivePoolChoice(
+                    label = "mp4_av1",
+                    videos = mp4Av1Videos,
+                    audios = mp4Audios,
+                    bestExactFps = bestExactAv1Fps,
+                    hasExact = bestExactAv1Fps >= 0,
+                    priorityTier = 1
                 )
-                tryMatchedAdaptiveDownloadPair(mp4Av1Videos, mp4Audios, preferUnverified = false)?.let { return it }
+            )
+                .filter { it.videos.isNotEmpty() && it.audios.isNotEmpty() }
+                .sortedWith(
+                    compareByDescending<AdaptivePoolChoice> { it.hasExact }
+                        .thenByDescending { it.bestExactFps }
+                        .thenByDescending { it.priorityTier }
+                )
+
+            orderedPools.forEachIndexed { idx, pool ->
+                tryMatchedAdaptiveDownloadPair(
+                    videoPool = pool.videos,
+                    audioPool = pool.audios,
+                    preferUnverified = idx == 0
+                )?.let { return it }
+            }
+
+            // Fallback to progressive MP4 at the EXACT requested height (even if lower FPS than adaptive failed above)
+            if (safeProgPool.isNotEmpty()) {
+                pickFirstVerifiedCandidate(
+                    candidates = safeProgPool.take(4).map { it to false },
+                    headers = headers,
+                    verifyNetworkStream = verifyNetworkStream,
+                    maxConsecutiveRejections = 4,
+                    onNetworkTimeoutCandidate = { safeCand, _ ->
+                        recordStreamClientTag(safeCand.url, videoId, clientTag)
+                        onUnverifiedFallback?.invoke(
+                            buildResult(
+                                pickedCandidate = safeCand,
+                                isHls = false,
+                                pairedAudioUrl = null,
+                                downloadFallbackVideo = safeCand
+                            ),
+                            true
+                        )
+                    }
+                )?.let { pick ->
+                    recordStreamClientTag(pick.candidate.url, videoId, clientTag)
+                    storeFormatCatalog(emptyList())
+                    return buildResult(
+                        pickedCandidate = pick.candidate,
+                        isHls = false,
+                        pairedAudioUrl = null,
+                        downloadFallbackVideo = pick.candidate
+                    )
+                }
             }
             return null
         }
@@ -4846,7 +5112,7 @@ object MediaStreamResolver {
     private fun parseQualityHeightOrZero(label: String): Int {
         val clean = label.trim().lowercase()
         if (clean.isBlank()) return 0
-        Regex("""(\d{3,4})\s*[x×]\s*(\d{3,4})""").find(clean)?.let { m ->
+        Regex("""(\d{3,5})\s*[x×]\s*(\d{3,5})""").find(clean)?.let { m ->
             val a = m.groupValues[1].toIntOrNull() ?: 0
             val b = m.groupValues[2].toIntOrNull() ?: 0
             val shortSide = minOf(a, b)
@@ -4856,6 +5122,7 @@ object MediaStreamResolver {
             if (p >= 100) return snapStandardHeight(p)
         }
         when {
+            clean.contains("8k") || clean.contains("hd4320") -> return 4320
             clean.contains("4k") || clean.contains("hd2160") || clean.contains("highres") -> return 2160
             clean.contains("2k") || clean.contains("hd1440") -> return 1440
             clean.contains("hd1080") || clean.contains("fhd") -> return 1080
@@ -4866,7 +5133,7 @@ object MediaStreamResolver {
             clean == "tiny" -> return 144
         }
         val bare = Regex("""^\s*(\d{3,4})\s*$""").find(clean)?.groupValues?.getOrNull(1)?.toIntOrNull()
-        if (bare != null && bare in 100..4320) return snapStandardHeight(bare)
+        if (bare != null && bare in 100..4450) return snapStandardHeight(bare)
         return 0
     }
 

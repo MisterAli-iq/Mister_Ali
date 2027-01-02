@@ -184,14 +184,20 @@ fun MediaInfoDetailDialog(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        InfoMetricTile("الدقة", details.resolutionLabel, accent, Modifier.weight(1f))
-                        InfoMetricTile("المدة", details.durationFormatted.ifBlank { "—" }, Color(0xFF10B981), Modifier.weight(1f))
+                        InfoMetricTile("الدقة الفعلية", details.resolutionLabel, accent, Modifier.weight(1f))
+                        InfoMetricTile("الإطارات الفعلية", details.frameRateFormatted, Color(0xFF8B5CF6), Modifier.weight(1f))
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        InfoMetricTile("المدة", details.durationFormatted.ifBlank { "—" }, Color(0xFF10B981), Modifier.weight(1f))
                         InfoMetricTile("الحجم", details.fileSizeFormatted.ifBlank { "—" }, Color(0xFFEC4899), Modifier.weight(1f))
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         InfoMetricTile("معدل البت", details.bitrateFormatted, Color(0xFFF59E0B), Modifier.weight(1f))
                     }
 

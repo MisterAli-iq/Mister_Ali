@@ -28,8 +28,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -145,6 +148,9 @@ fun FloatingMisterLoaderOverlay(
     modifier: Modifier = Modifier
 ) {
     val customTheme = LocalCustomTheme.current
+    val replayTick by MisterLoaderReplayController.replayTick.collectAsState()
+    var isTimedOut by remember(replayTick) { mutableStateOf(false) }
+    if (isTimedOut) return
     Surface(
         color = customTheme.surface.copy(alpha = if (customTheme.isDark) 0.86f else 0.90f),
         shape = CircleShape,
@@ -159,6 +165,7 @@ fun FloatingMisterLoaderOverlay(
             MisterModernLoadingIndicator(
                 size = indicatorSize,
                 accentColor = accentColor,
+                onTimeoutChanged = { isTimedOut = it },
                 testTag = testTag
             )
         }

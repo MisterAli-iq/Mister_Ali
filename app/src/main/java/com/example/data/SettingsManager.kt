@@ -75,6 +75,9 @@ class SettingsManager(context: Context) {
         private const val KEY_QUALITY_HEIGHT_PX = "preferred_quality_height_px"
         private const val KEY_DL_TYPE = "default_download_type"
         private const val KEY_DL_QUALITY = "download_quality"
+        private const val KEY_SHORTS_DL_QUALITY = "shorts_download_quality"
+        private const val KEY_SHORTS_DL_QUALITY_HEIGHT_PX = "shorts_download_quality_height_px"
+        private const val KEY_SHORTS_DL_QUALITY_REMEMBERED = "shorts_download_quality_remembered"
         private const val KEY_AUDIO_DL_QUALITY = "audio_download_quality"
         private const val KEY_DL_STORAGE = "download_storage_location"
         private const val KEY_CUSTOM_DL_TREE_URI = "custom_download_tree_uri"
@@ -230,6 +233,11 @@ class SettingsManager(context: Context) {
         val dlQualityStr = prefs.getString(KEY_DL_QUALITY, PreferredQuality.HIGH.name)
         val dlQuality = runCatching { PreferredQuality.valueOf(dlQualityStr ?: "") }.getOrDefault(PreferredQuality.HIGH)
 
+        val shortsDlQualityStr = prefs.getString(KEY_SHORTS_DL_QUALITY, PreferredQuality.HIGH.name)
+        val shortsDlQuality = runCatching { PreferredQuality.valueOf(shortsDlQualityStr ?: "") }.getOrDefault(PreferredQuality.HIGH)
+        val shortsDlHeightPx = prefs.getInt(KEY_SHORTS_DL_QUALITY_HEIGHT_PX, 0).coerceAtLeast(0)
+        val shortsDlRemembered = prefs.getBoolean(KEY_SHORTS_DL_QUALITY_REMEMBERED, false)
+
         val audioDlQualityStr = prefs.getString(KEY_AUDIO_DL_QUALITY, AudioDownloadQuality.HIGH.name)
         val audioDlQuality = runCatching { AudioDownloadQuality.valueOf(audioDlQualityStr ?: "") }.getOrDefault(AudioDownloadQuality.HIGH)
 
@@ -296,6 +304,9 @@ class SettingsManager(context: Context) {
             },
             defaultDownloadType = prefs.getString(KEY_DL_TYPE, "ASK") ?: "ASK",
             downloadQuality = dlQuality,
+            shortsDownloadQuality = shortsDlQuality,
+            shortsDownloadQualityHeightPx = shortsDlHeightPx,
+            shortsDownloadQualityRemembered = shortsDlRemembered,
             audioDownloadQuality = audioDlQuality,
             downloadStorageLocation = dlStorage,
             customDownloadTreeUri = prefs.getString(KEY_CUSTOM_DL_TREE_URI, "") ?: "",
@@ -763,6 +774,9 @@ class SettingsManager(context: Context) {
             )
             .putString(KEY_DL_TYPE, normalizedSettings.defaultDownloadType)
             .putString(KEY_DL_QUALITY, normalizedSettings.downloadQuality.name)
+            .putString(KEY_SHORTS_DL_QUALITY, normalizedSettings.shortsDownloadQuality.name)
+            .putInt(KEY_SHORTS_DL_QUALITY_HEIGHT_PX, normalizedSettings.shortsDownloadQualityHeightPx.coerceAtLeast(0))
+            .putBoolean(KEY_SHORTS_DL_QUALITY_REMEMBERED, normalizedSettings.shortsDownloadQualityRemembered)
             .putString(KEY_AUDIO_DL_QUALITY, normalizedSettings.audioDownloadQuality.name)
             .putString(KEY_DL_STORAGE, normalizedSettings.downloadStorageLocation.name)
             .putString(KEY_CUSTOM_DL_TREE_URI, normalizedSettings.customDownloadTreeUri)
@@ -1342,6 +1356,29 @@ class SettingsManager(context: Context) {
     fun setDownloadQuality(quality: PreferredQuality) {
         prefs.edit().putString(KEY_DL_QUALITY, quality.name).apply()
         _settings.value = _settings.value.copy(downloadQuality = quality)
+    }
+
+    fun setShortsDownloadQuality(
+        quality: PreferredQuality,
+        heightPx: Int = 0,
+        remembered: Boolean = _settings.value.shortsDownloadQualityRemembered
+    ) {
+        val cleanHeight = heightPx.coerceAtLeast(0)
+        prefs.edit()
+            .putString(KEY_SHORTS_DL_QUALITY, quality.name)
+            .putInt(KEY_SHORTS_DL_QUALITY_HEIGHT_PX, cleanHeight)
+            .putBoolean(KEY_SHORTS_DL_QUALITY_REMEMBERED, remembered)
+            .apply()
+        _settings.value = _settings.value.copy(
+            shortsDownloadQuality = quality,
+            shortsDownloadQualityHeightPx = cleanHeight,
+            shortsDownloadQualityRemembered = remembered
+        )
+    }
+
+    fun setShortsDownloadQualityRemembered(remembered: Boolean) {
+        prefs.edit().putBoolean(KEY_SHORTS_DL_QUALITY_REMEMBERED, remembered).apply()
+        _settings.value = _settings.value.copy(shortsDownloadQualityRemembered = remembered)
     }
 
     fun setAudioDownloadQuality(quality: AudioDownloadQuality) {

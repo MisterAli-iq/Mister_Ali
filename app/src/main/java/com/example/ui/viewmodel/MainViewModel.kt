@@ -1066,9 +1066,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         runCatching { AppCacheManager.initialize(application) }
-        runCatching { DownloadEngineManager.normalizeOrphanedDownloadsOnStartup(application) }
         val database = AppDatabase.getDatabase(application)
         repository = RahmaRepository(application, database.appDao())
+        viewModelScope.launch(Dispatchers.IO + vmExceptionHandler) {
+            runCatching { DownloadEngineManager.normalizeOrphanedDownloadsOnStartup(application) }
+        }
         val initialSettings = settingsManager.settings.value
         val initialLoop = initialSettings.autoRepeat
         val initialShuffle = if (initialLoop) false else initialSettings.autoShuffle
@@ -1359,15 +1361,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 emptyList()
             }
-        }
+        }.distinctUntilChanged()
 
         val offlineFeedInputsFlow = combine(
-            repository.getAllDownloads(),
-            repository.getAllLocalFiles(),
+            repository.getAllDownloads().distinctUntilChanged(),
+            repository.getAllLocalFiles().distinctUntilChanged(),
             offlineStatusFlow
         ) { downloadsList, rawLocalFiles, offlineNow ->
-            Triple(downloadsList, rawLocalFiles, offlineNow)
-        }
+            if (offlineNow) {
+                Triple(downloadsList, rawLocalFiles, true)
+            } else {
+                Triple(emptyList(), emptyList(), false)
+            }
+        }.distinctUntilChanged()
 
         viewModelScope.launch(vmExceptionHandler) {
             combine(
@@ -4122,7 +4128,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 pref = _uiState.value.settings.videoFrameRatePreference,
                 liteMode = _uiState.value.settings.litePerformanceMode
             )
-            builder.setMaxVideoFrameRate(if (effectiveMaxFps <= 30) 32 else 62)
+            builder.setMaxVideoFrameRate(effectiveMaxFps.coerceAtLeast(30) + 2)
             trackSelectionParameters = builder.build()
         }
     }
@@ -8701,9 +8707,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     !MediaStreamResolver.isResultExpired(candidateRes)
                 val heightMatchedFirst = isValidFirst && (
                     tryH == null ||
-                        candidateRes!!.actualHeightPx == tryH ||
-                        (MediaStreamResolver.isHlsStreamUrl(candidateRes.streamUrl.orEmpty()) &&
-                            (candidateRes.availableQualityHeights.isEmpty() || candidateRes.availableQualityHeights.contains(tryH)))
+                        candidateRes?.actualHeightPx == tryH ||
+                        (MediaStreamResolver.isHlsStreamUrl(candidateRes?.streamUrl.orEmpty()) &&
+                            (candidateRes?.availableQualityHeights.orEmpty().isEmpty() ||
+                                candidateRes?.availableQualityHeights.orEmpty().contains(tryH)))
                     )
                 if (isValidFirst && !heightMatchedFirst && bestFallbackResult == null) {
                     bestFallbackResult = candidateRes
@@ -11085,7 +11092,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         type: DownloadType,
         videoQuality: PreferredQuality = _uiState.value.settings.downloadQuality,
         audioQuality: AudioDownloadQuality = _uiState.value.settings.audioDownloadQuality,
-        allowDuplicate: Boolean = false
+        allowDuplicate: Boolean = false,
+        targetHeightPx: Int? = null
     ) {
         val currentSettings = _uiState.value.settings
         if (!isDownloadAllowedBySource(song, currentSettings)) {
@@ -11124,6 +11132,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         activeDownloadSong = song
         activeDownloadType = type
 
+        val lockedHeightPx = if (type == DownloadType.FULL_VIDEO) {
+            targetHeightPx?.takeIf { it >= 144 }
+                ?: if (videoQuality != PreferredQuality.AUTO) videoQuality.maxHeightPx else null
+        } else {
+            null
+        }
+
         DownloadEngineManager.startOrEnqueueDownload(
             context = getApplication(),
             song = song,
@@ -11133,7 +11148,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             autoRetryEnabled = currentSettings.autoRetryDownload,
             autoRetryMaxCount = currentSettings.downloadAutoRetryCount,
             audioDownloadQuality = audioQuality,
-            forceNewCopy = allowDuplicate
+            forceNewCopy = allowDuplicate,
+            targetHeightPx = lockedHeightPx
         )
         showSnackbar("تمت إضافة «${song.arabicTitle}» إلى قائمة التنزيلات ⬇️")
     }
@@ -12475,6 +12491,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateWifiOnly(enabled: Boolean) = settingsManager.updateWifiOnly(enabled)
     fun updateDefaultDownloadType(type: String) = settingsManager.setDefaultDownloadType(type)
     fun updateDownloadQuality(quality: PreferredQuality) = settingsManager.setDownloadQuality(quality)
+    fun updateShortsDownloadQuality(
+        quality: PreferredQuality,
+        heightPx: Int = 0,
+        remembered: Boolean = _uiState.value.settings.shortsDownloadQualityRemembered
+    ) = settingsManager.setShortsDownloadQuality(quality, heightPx, remembered)
+    fun updateShortsDownloadQualityRemembered(remembered: Boolean) =
+        settingsManager.setShortsDownloadQualityRemembered(remembered)
     fun updateAudioDownloadQuality(quality: AudioDownloadQuality) = settingsManager.setAudioDownloadQuality(quality)
     fun updateDownloadPreferences(
         defaultType: String,
@@ -13435,6 +13458,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         promptDownload(YouTubeSocialAndAccountService.reelToSong(reel))
     }
 
+    fun downloadReelWithQuality(
+        reel: RahmaReel,
+        videoQuality: PreferredQuality,
+        targetHeightPx: Int? = null
+    ) {
+        val song = YouTubeSocialAndAccountService.reelToSong(reel)
+        startDownload(
+            song = song,
+            type = DownloadType.FULL_VIDEO,
+            videoQuality = videoQuality,
+            audioQuality = _uiState.value.settings.audioDownloadQuality,
+            targetHeightPx = targetHeightPx
+        )
+    }
+
     fun updateOpenPortraitInShortsLibrary(enabled: Boolean) {
         settingsManager.updateOpenPortraitInShortsLibrary(enabled)
     }
@@ -13617,6 +13655,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun installAddon(id: com.example.addons.AppAddonId) {
         val canonical = id.canonicalAddon
+        if (canonical.isComingSoon) {
+            showSnackbar("ميزة «${canonical.shortTitleArabic}» قريباً وغير متاحة حالياً")
+            return
+        }
         if (_addonInstallProgress.value.containsKey(canonical)) return
         com.example.addons.AddonIsolationRuntime.scopeFor(canonical).launch {
             val installed = addonManager.installAddonAsync(canonical) { progress ->
@@ -13635,6 +13677,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setAddonEnabled(id: com.example.addons.AppAddonId, enabled: Boolean) {
+        if (id.canonicalAddon.isComingSoon) {
+            showSnackbar("ميزة «${id.canonicalAddon.shortTitleArabic}» قريباً وغير متاحة حالياً")
+            return
+        }
         addonManager.setAddonEnabled(id, enabled)
         if (id == com.example.addons.AppAddonId.AUDIO_EQUALIZER && !enabled && _uiState.value.settings.equalizerEnabled) {
             applyAllSettings(_uiState.value.settings.copy(equalizerEnabled = false))
@@ -14226,10 +14272,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         fun preferredQualityForHeight(heightPx: Int?): PreferredQuality {
             return when {
                 heightPx == null || heightPx <= 0 -> PreferredQuality.AUTO
-                heightPx >= 1080 -> PreferredQuality.HIGH
-                heightPx >= 720 -> PreferredQuality.MEDIUM
-                heightPx >= 480 -> PreferredQuality.STANDARD_480
-                else -> PreferredQuality.LOW_360
+                heightPx >= 4000 -> PreferredQuality.ULTRA_8K
+                heightPx >= 2000 -> PreferredQuality.ULTRA_4K
+                heightPx >= 1350 -> PreferredQuality.QHD_1440
+                heightPx >= 1000 -> PreferredQuality.HIGH
+                heightPx >= 680 -> PreferredQuality.MEDIUM
+                heightPx >= 450 -> PreferredQuality.STANDARD_480
+                heightPx >= 330 -> PreferredQuality.LOW_360
+                heightPx >= 215 -> PreferredQuality.LOW_240
+                else -> PreferredQuality.LOW_144
             }
         }
 
@@ -14296,11 +14347,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         fun nextLowerQuality(current: PreferredQuality): PreferredQuality {
             return when (current) {
+                PreferredQuality.ULTRA_8K -> PreferredQuality.ULTRA_4K
+                PreferredQuality.ULTRA_4K -> PreferredQuality.QHD_1440
+                PreferredQuality.QHD_1440 -> PreferredQuality.HIGH
                 PreferredQuality.AUTO -> PreferredQuality.MEDIUM
                 PreferredQuality.HIGH -> PreferredQuality.MEDIUM
                 PreferredQuality.MEDIUM -> PreferredQuality.STANDARD_480
                 PreferredQuality.STANDARD_480 -> PreferredQuality.LOW_360
                 PreferredQuality.LOW_360 -> PreferredQuality.DATA_SAVER
+                PreferredQuality.LOW_240 -> PreferredQuality.LOW_144
+                PreferredQuality.LOW_144 -> PreferredQuality.LOW_144
                 PreferredQuality.DATA_SAVER -> PreferredQuality.DATA_SAVER
             }
         }

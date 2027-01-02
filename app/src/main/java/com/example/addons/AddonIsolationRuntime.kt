@@ -792,6 +792,14 @@ object AddonLauncher {
         initialTarget: MediaTargetItem? = null,
         studioMode: StudioWorkspaceMode? = null
     ) {
+        if (addonId.canonicalAddon.isComingSoon) {
+            android.widget.Toast.makeText(
+                context,
+                "ميزة «${addonId.canonicalAddon.shortTitleArabic}» قريباً",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
         AddonIsolationRuntime.persistSnapshotForIpc(context)
         AddonIsolationRuntime.putPendingTarget(addonId, initialTarget, context)
         val intent = buildLaunchIntent(context, addonId, studioMode)
@@ -803,6 +811,9 @@ object AddonLauncher {
      */
     fun pinAddonShortcut(context: Context, addonId: AppAddonId): Pair<Boolean, String> {
         val canonical = addonId.canonicalAddon
+        if (canonical.isComingSoon) {
+            return false to "ميزة «${canonical.shortTitleArabic}» قريباً وغير متاحة حالياً"
+        }
         if (canonical == AppAddonId.PRO_MONTAGE_STUDIO) {
             return MontageBitmapAndExportEngine.pinMontageStudioShortcut(context)
         }
